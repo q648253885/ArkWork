@@ -38,6 +38,9 @@ const HIGH_RISK_PATTERNS: HighPattern[] = [
   { re: /\bshutdown\b/, reason: '关机命令' },
   { re: /\breboot\b/, reason: '重启命令' },
   { re: /\bhalt\b/, reason: '停机命令' },
+  // v0.48.3（D238）：Windows 灾难级命令 —— format 格式化卷 / diskpart 磁盘分区管理
+  { re: /\bformat\s+[a-z]:/i, reason: 'format 格式化卷（不可恢复）' },
+  { re: /\bdiskpart\b/, reason: 'diskpart 磁盘分区管理（可抹除磁盘）' },
   // sudo 涉及系统级目录修改
   {
     re: /\bsudo\b[^|;&\n]*\b\/(?:etc|usr|System|boot|bin|sbin|lib|var)(?:\/|\b|$)/,
@@ -72,6 +75,10 @@ const MEDIUM_RISK_PATTERNS: MediumPattern[] = [
   { re: /\brmdir\b/, reason: '删除目录' },
   { re: /\bchmod\b/, reason: '修改文件权限' },
   { re: /\bchown\b/, reason: '修改文件所有者' },
+  // v0.48.3（D238）：Windows 删除命令与 rm 同级同路径（不升 high —— 保持两端对称）
+  { re: /\bdel\b/, reason: '删除文件' },
+  { re: /\berase\b/, reason: '删除文件' },
+  { re: /\brd\b/, reason: '删除目录' },
 ]
 
 /* -------------------- 路径解析工具 -------------------- */
@@ -81,6 +88,8 @@ function isHarmlessRedirectTarget(target: string): boolean {
   if (/^&/.test(target)) return true
   if (/^\/dev\/(?:null|zero|stdin|stdout|stderr)(?:\s|$)/.test(target)) return true
   if (/^\/dev\/fd\/\d+/.test(target)) return true
+  // v0.48.3（D240）：Windows 设备名（nul/con/prn/aux/comN/lptN，大小写不敏感）
+  if (/^(?:nul|con|prn|aux|com\d|lpt\d)(?:\s|$)/i.test(target)) return true
   return false
 }
 

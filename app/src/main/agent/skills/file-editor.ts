@@ -43,6 +43,16 @@ export async function fileEditor(
   if (!rawPath) {
     return { status: 'failed', error: 'file-editor: path 不能为空' }
   }
+  // v0.48.3（D246 / F8c）：JSON 转义歧义守卫（与 file-writer 同款）——
+  // `C:\temp` 的 `\t` 被 JSON 解析为制表符时路径静默损坏，尽早拒绝并给转义指引
+  if (/[\u0000-\u001F]/.test(rawPath)) {
+    return {
+      status: 'failed',
+      error:
+        `file-editor: path 含控制字符（可能是 JSON 转义歧义，如 "C:\\temp" 的 \\t 被解析为制表符）。` +
+        `请把路径中的反斜杠写成 \\\\ 或改用 / 分隔（如 "C:/temp" 或 "src/main/x.ts"）后重试。`,
+    }
+  }
   if (oldStr === '') {
     return { status: 'failed', error: 'file-editor: oldStr 不能为空（避免无意义替换）' }
   }

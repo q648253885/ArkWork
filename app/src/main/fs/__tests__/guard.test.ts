@@ -240,6 +240,38 @@ test('TC-GUARD-007 文件不存在 → deleted + 「另存恢复」出口', asyn
   })
 })
 
+/* ---------- TC-GUARD-013/014（v0.48.3 D244 / F7 / W8）：isInsideRoot 平台感知 ---------- */
+
+test('TC-GUARD-013 isInsideRoot 注入 win32：大小写不敏感（A3 守卫恒假修复）', async () => {
+  await withTmpDir(async (dir) => {
+    // 腿①：win32 下大小写差异折叠后命中（Windows 文件系统不区分大小写）。
+    // 模拟形态：workspace 注册为 C:/WS（大写），模型发 c:/ws/sub。
+    // 注：mac 测试机上 node:path 为 posix 版（sep='/'），注入 'win32' 验的是
+    // **大小写折叠**这一核心行为；反斜杠分隔符语义由 Windows 实机回归（A6）。
+    const winRoot = 'C:/WS'
+    assert.equal(isInsideRoot(winRoot, 'c:/ws', 'win32'), true, 'win32 根路径大小写折叠相等')
+    assert.equal(isInsideRoot(winRoot, 'C:/WS/Sub', 'win32'), true)
+    assert.equal(isInsideRoot(winRoot, 'c:/ws/sub/x.ts', 'win32'), true, 'win32 子路径不敏感命中')
+    // 腿②：非前缀路径仍不命中（折叠不等于放水）
+    assert.equal(isInsideRoot(winRoot, 'c:/ws-other/x', 'win32'), false, '同前缀不同目录不得误判')
+  })
+})
+
+test('TC-GUARD-014 isInsideRoot 注入 darwin：大小写保持敏感（A4 posix 分支逐字节不变）', async () => {
+  await withTmpDir(async (dir) => {
+    // mac 是大小写敏感文件系统（默认 APFS case-sensitive 卷亦然）—— 逐字节比较是
+    // 既有行为，本版不得因 win32 分支的引入而改变
+    assert.equal(isInsideRoot('/WS', '/ws/sub', 'darwin'), false, 'posix 大小写差异 = 界外')
+    assert.equal(isInsideRoot(dir, join(dir, 'Sub'), 'darwin'), true, '大小写一致时正常命中')
+    assert.equal(isInsideRoot(dir, dir, 'darwin'), true, '根路径自身命中（既有语义）')
+    // mac 真实形态回归：真实临时目录的大小写变体路径必须判界外
+    const upper = dir.slice(0, 1).toUpperCase() + dir.slice(1)
+    if (upper !== dir) {
+      assert.equal(isInsideRoot(dir, join(upper, 'x'), 'darwin'), false)
+    }
+  })
+})
+
 /* ---------- v0.45.0（D220）：probePathKind —— 文件夹不可点击判定源 ---------- */
 
 test('TC-GUARD-008 ★ probePathKind 真值表：文件 / 目录 / 不存在 三态（真 fs）', async () => {

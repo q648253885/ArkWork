@@ -103,3 +103,59 @@ export function buildReplanNote(creates: number, hadItems: boolean, reason: stri
   const clipped = head.length > REPLAN_NOTE_REASON_MAX ? `${head.slice(0, REPLAN_NOTE_REASON_MAX)}…` : head
   return `本轮任务更新：${clipped}（新增 ${creates} 项）`
 }
+
+/* ============================================================
+ * v0.48.4（D247）：turn_note 同内容去重
+ *
+ * 现场：结论不写 L1（刻意设计「输出不是输入」），模型不记得自己说过什么，
+ * 每轮重新产出相同结论 → turn_note 反复投递同一句话刷屏（续聊后依然复现）。
+ *
+ * 修复面（run 作用域，不跨 run 持久化——续聊首轮允许重复一次，属可接受噪声）：
+ *   - 保存最近 NOTE_DEDUP_WINDOW 条**规范化签名**，命中即视为重复；
+ *   - 只记「成功投递」的结论（被拒重复不入窗，dupStreak 供观测）；
+ *   - 归一化保守：trim + 连续空白折叠。不做大小写/标点折叠，防误伤不同结论。
+ *
+ * 硬规则不变：纯函数、叶子模块。
+ * ============================================================ */
+
+/** 同内容判定窗口：最近 N 条成功投递的签名（v0.48.4 唯一事实源） */
+export const NOTE_DEDUP_WINDOW = 8
+
+export interface NoteDedupState {
+  /** 窗口内最近投递的规范化签名（sigs[0] 最旧） */
+  sigs: string[]
+  /** 连续被拒的重复投递次数（观测/日志用；成功投递时清零） */
+  dupStreak: number
+}
+
+export function createNoteDedupState(): NoteDedupState {
+  return { sigs: [], dupStreak: 0 }
+}
+
+/** 规范化签名：trim + 连续空白折叠（保守归一化，不做大小写/标点折叠防误伤） */
+export function normalizeNoteSig(text: string): string {
+  return text.trim().replace(/\s+/g, ' ')
+}
+
+export interface NoteDedupCheckResult {
+  dup: boolean
+  /** 命中时：最近一条同内容投递的规范化文本（供回执摘要，调用方自行截断） */
+  lastText?: string
+}
+
+/** 查重：命中窗口内任一签名即 dup（只读，不改状态） */
+export function noteDedupCheck(state: NoteDedupState, text: string): NoteDedupCheckResult {
+  const sig = normalizeNoteSig(text)
+  if (!sig) return { dup: false }
+  const idx = state.sigs.lastIndexOf(sig)
+  return idx >= 0 ? { dup: true, lastText: state.sigs[idx] } : { dup: false }
+}
+
+/** 记录一次成功投递（窗口滚动；同时清零 dupStreak 由调用方负责或经此统一处理） */
+export function noteDedupRecord(state: NoteDedupState, text: string): void {
+  const sig = normalizeNoteSig(text)
+  if (!sig) return
+  state.sigs.push(sig)
+  while (state.sigs.length > NOTE_DEDUP_WINDOW) state.sigs.shift()
+  state.dupStreak = 0
+}

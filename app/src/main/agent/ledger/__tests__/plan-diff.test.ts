@@ -194,13 +194,17 @@ test('TC-PDIFF-009 I1：draft 里多个 doing → 只留第一个，其余降 to
   assert.match(r.warnings[0]!, /只能有一项/)
 })
 
-test('TC-PDIFF-010 I8：终态项被 draft 给非终态 → 状态不动 + 记入 protectedIds', () => {
+test('TC-PDIFF-010 I8：终态项被 draft 给非终态 → 状态不动 + 记入 protectedIds + F2a warning', () => {
   const cur = [item('A', 'done')]
   const r = diffPlan({ current: cur, draft: [draft('A', 'doing')] })
   assert.equal(statusOps(r).length, 0, 'I8：终态不可逆，绝不产生"done → running"这类算子')
   assert.deepEqual(r.protectedIds, [cur[0]!.id])
   const lay = r.layout.find((e) => e.kind === 'existing')
   assert.equal(lay?.status, 'done')
+  // v0.48.4（D248/F2a）：done 仍受保护，但拦截**必须说话**（此前静默 = D248 现场另一半）
+  assert.equal(r.warnings.length, 1, '★ 被保护的终态项必须带 warning 进回执（消除静默）')
+  assert.match(r.warnings[0]!, /已完成/)
+  assert.match(r.warnings[0]!, /不能直接改回进行中/)
 })
 
 test('TC-PDIFF-011 终态项从 draft 中消失 → 不 drop，按原顺序追加在末尾（用户不会以为它没做过）', () => {
@@ -336,4 +340,38 @@ test('TC-PDIFF-017 ★ D176 artifact 随 layout 透传：existing 覆盖声明�
   const r2 = diffPlan({ current: [], draft: [draft('新项', 'todo', undefined, art)] })
   const n0 = r2.layout[0]!
   assert.equal(n0.kind === 'new' ? n0.artifact?.path : '', 'docs/out.html')
+})
+
+/* ============================================================
+ * 六、v0.48.4 — D248 cancelled 复活（方案 B，F2/F2a）
+ *    落库与留痕的真账本用例见 v0484-cancelled-revival.test.ts（TC-REV-001…005）
+ * ============================================================ */
+
+test('TC-PDIFF-018 ★ 复活放行：cancelled 被 draft 给 todo/doing → 产生 status op、不进 protectedIds', () => {
+  const cur = [item('调研方案', 'cancelled'), item('写报告', 'cancelled')]
+  const r = diffPlan({ current: cur, draft: [draft('调研方案', 'todo'), draft('写报告', 'doing')] })
+  const ops = statusOps(r)
+  assert.equal(ops.length, 2, '★ cancelled → 非终态必须放行（此前被静默保护，模型改不动也不知情 = D248）')
+  assert.deepEqual(
+    ops.map((o) => [o.from, o.to]),
+    [['cancelled', 'pending'], ['cancelled', 'running']],
+  )
+  assert.equal(r.protectedIds.length, 0, '复活不是保护：不记 protectedIds')
+  assert.equal(r.warnings.length, 0, '放行不是拦截：不得产生 warning')
+  // layout 带复活后的状态（plan-commit 据此落库）
+  assert.equal(r.layout[0]!.kind === 'existing' ? r.layout[0]!.status : '', 'pending')
+  assert.equal(r.layout[1]!.kind === 'existing' ? r.layout[1]!.status : '', 'running')
+  // 摘要单独计「恢复」（不混进「状态更新」）
+  assert.match(r.summary, /恢复 2 项/)
+  assert.doesNotMatch(r.summary, /状态更新/)
+})
+
+test('TC-PDIFF-019 复活边界：cancelled → 终态目标（done/skipped）仍走转换表拒绝并保持原状', () => {
+  const cur = [item('甲', 'cancelled'), item('乙', 'cancelled')]
+  const r = diffPlan({ current: cur, draft: [draft('甲', 'done'), draft('乙', 'skipped')] })
+  assert.equal(statusOps(r).length, 0, 'cancelled → 终态不在放行范围（复活只到在途态）')
+  assert.deepEqual(r.protectedIds, [cur[0]!.id, cur[1]!.id])
+  assert.equal(r.layout[0]!.kind === 'existing' ? r.layout[0]!.status : '', 'cancelled')
+  assert.equal(r.warnings.length, 2, '被拒必须说话（走通用转换表拒绝分支的既有 warning）')
+  assert.match(r.warnings[0]!, /不能直接转为/)
 })

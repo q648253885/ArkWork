@@ -12,7 +12,7 @@
  *
  * 返回：{ stdout, stderr, exitCode, command, cwd }
  * ============================================================ */
-import { spawn } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { resolve, isAbsolute, relative } from 'node:path'
 import { getWorkspaceDir } from '../../store/db.js'
 import { logger } from '../../system/logger.js'
@@ -233,9 +233,15 @@ export async function shell(
   const result = await new Promise<ShellResult>((resolveFn) => {
     const startedAt = Date.now()
     // 用 sh -c 在 Unix / cmd /c 在 Windows 执行（保持 shell 语义）
+    // v0.48.3（D234 / F1）：win32 分支前缀 `chcp 65001 >nul &` —— 中文 Windows 控制台
+    // 默认 GBK（cp936），按 UTF-8 解码必乱码；65001 = UTF-8 代码页。与现行
+    // `['/c', command]` 同一参数形态（Node 对含空格 args 的引号化行为不变），
+    // chcp 失败（组策略限制）也只是回退现状，不劣化。posix 分支逐字节不变。
+    // v0.48.3（D235 / F2）：kill 统一收敛到 killTree（win32 走 taskkill /T /F 树杀，
+    // 杜绝 cmd 被杀而孙进程残留持锁；posix 保留 SIGTERM → 1s SIGKILL）。
     const isWin = process.platform === 'win32'
     const child = isWin
-      ? spawn('cmd', ['/c', command], { cwd, windowsHide: true })
+      ? spawn('cmd', ['/c', `chcp 65001 >nul & ${command}`], { cwd, windowsHide: true })
       : spawn('sh', ['-c', command], { cwd })
 
     let stdout = ''
@@ -248,7 +254,7 @@ export async function shell(
       // 防止单条输出爆炸（> 1MB 截断）
       if (stdout.length > 1_024 * 1024) {
         stdout = stdout.slice(0, 1_024 * 1024) + '\n… (stdout truncated at 1MB)'
-        try { child.kill('SIGTERM') } catch { /* ignore */ }
+        killTree(child)
       }
     })
     child.stderr?.on('data', (d: Buffer) => {
@@ -260,11 +266,7 @@ export async function shell(
 
     const timer = setTimeout(() => {
       timedOut = true
-      try { child.kill('SIGTERM') } catch { /* ignore */ }
-      // 1s 后仍未退出强制 kill
-      setTimeout(() => {
-        try { child.kill('SIGKILL') } catch { /* ignore */ }
-      }, 1000)
+      killTree(child)
     }, timeoutMs)
 
     child.on('close', (code) => {
@@ -300,7 +302,7 @@ export async function shell(
     // 中断信号 → kill 子进程
     if (ctx.signal) {
       ctx.signal.addEventListener('abort', () => {
-        try { child.kill('SIGTERM') } catch { /* ignore */ }
+        killTree(child)
       }, { once: true })
     }
   })
@@ -315,6 +317,33 @@ export async function shell(
   }, workspaceDir)
 
   return result
+}
+
+/**
+ * v0.48.3（D235 / F2）：进程树击杀 —— 三个 kill 调用点（stdout 截断 / 超时 / abort）
+ * 统一收敛到这里。
+ *
+ * 为什么必须树杀：win32 分支 spawn 的是 `cmd /c`，cmd 对多数命令**不 exec 替换**，
+ * `child.kill()` 只杀 cmd.exe 本身，`npm run build` 等孙进程全部存活 —— 继续持有
+ * 文件句柄（后续写入 EBUSY）+ 持有 stdout 管道使 close 延迟、超时形同虚设。
+ * `taskkill /pid <pid> /T /F`：/T 连带整棵进程树，/F 强制（Windows 信号模型下
+ * 「优雅退出」基本无效，强杀是唯一可靠语义）。
+ *
+ * posix：保留原行为（SIGTERM → 1s 后 SIGKILL），语义不变。
+ */
+function killTree(child: ChildProcess): void {
+  if (child.killed || child.exitCode !== null) return
+  try {
+    if (process.platform === 'win32') {
+      if (child.pid === undefined) return
+      spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true })
+    } else {
+      child.kill('SIGTERM')
+      setTimeout(() => {
+        try { child.kill('SIGKILL') } catch { /* ignore */ }
+      }, 1000)
+    }
+  } catch { /* ignore */ }
 }
 
 /** 解析 cwd：相对路径基于 workspaceDir，绝对路径必须落在 workspaceDir 内 */
@@ -348,8 +377,10 @@ function detectShellFileOp(
   const base = firstToken.replace(/^.*\//, '').toLowerCase()
   switch (base) {
     case 'cat':
+      // v0.48.3（D237 配套）：Windows `type` 与 cat 同语义（读文件内容），同待遇引导
+    case 'type':
       return {
-        op: 'cat 文件',
+        op: `${base} 文件`,
         alternative: 'file-reader({ path })',
         example: 'file-reader({ path: "src/main/foo.ts" })',
       }
@@ -376,8 +407,10 @@ function detectShellFileOp(
     case 'egrep':
     case 'fgrep':
     case 'rg':
+      // v0.48.3（D237 配套）：Windows `findstr` 与 grep 同语义（搜文件内容），同待遇引导
+    case 'findstr':
       return {
-        op: 'grep 搜索文件内容',
+        op: `${base} 搜索文件内容`,
         alternative: 'grep-search({ path, pattern, maxResults?, caseSensitive? })',
         example: 'grep-search({ path: "src/main/foo.ts", pattern: "TODO", maxResults: 30 })',
       }

@@ -130,20 +130,24 @@ test('TC-PEM-006 ★ 双重编码自动抢救：字符串 items 一次解析 + �
   assert.match(ACT, /\$\{endgame\}\$\{rescueNote\}/, 'changed>0 分支拼接 rescueNote')
 })
 
-test('TC-PEM-007 ★ 回显不可见字符转义 \\uXXXX（v0.48.1 D227 打包联测补遗）', () => {
+test('TC-PEM-007 ★ 回显不可见字符转义 \\uXXXX（v0.48.1 D227 打包联测补遗；v0.48.3 F8b 提升模块级，纪律㉔改写）', () => {
   // 真机表象：「原始文本：{}」却解析失败——BOM/零宽被空白折叠与渲染吞掉，无法定罪。
   // clipRawArgs 必须把不可见字符转成 \uXXXX 字面（含 \ufeff），让下一次报错自带字节证据。
+  // v0.48.3（D246 / F8b）：clipRawArgs 从 task_plan 分支提升为模块级导出（普通 skill
+  // 分支 `_raw` 通用诊断同款消费）——局部正则 invisibleChars 改名 INVISIBLE_FORMAT_CHARS，
+  // 转义实现逐字节未动，断言随合法搬移改写（纪律㉔）。
   assert.match(
     ACT,
-    /const invisibleChars = \/\[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F\\u00AD\\u200B-\\u200D\\u2060-\\u2064\\u200E\\u200F\\uFEFF\]\/g/,
-    '不可见字符集合与 normalize.ts 剥离集同源（BOM/零宽/变体选择符/双向标记/软连字符/C0 控制符）',
+    /const INVISIBLE_FORMAT_CHARS = \/\[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F\\u00AD\\u200B-\\u200D\\u2060-\\u2064\\u200E\\u200F\\uFEFF\]\/g/,
+    '不可见字符集合与 normalize.ts 剥离集同源（BOM/零宽/变体选择符/双向标记/软连字符/C0 控制符；F8b 模块级单一事实源）',
   )
+  assert.match(ACT, /export function clipRawArgs/, 'F8b：clipRawArgs 必须是模块级导出（防被内联回分支，破坏单一事实源）')
   assert.match(
     ACT,
     /\\u\$\{ch\.charCodeAt\(0\)\.toString\(16\)\.padStart\(4, '0'\)\}/,
-    '逐字符转义为 \\uXXXX 四位十六进制字面（渲染不再吞字符）',
+    '逐字符转义为 \\uXXXX 四位十六进制字面（渲染不再吞字符；实现逐字节未动）',
   )
-  assert.match(ACT, /const escaped = s\.replace\(invisibleChars/, '转义发生在空白折叠与截断之前')
+  assert.match(ACT, /const escaped = s\.replace\(INVISIBLE_FORMAT_CHARS/, '转义发生在空白折叠与截断之前')
   // —— 同源契约：normalize.ts 的 parse 剥离集与 act.ts 回显转义集保持一致（单一毒源清单）——
   assert.match(
     NORM,

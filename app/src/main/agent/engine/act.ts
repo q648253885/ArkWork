@@ -129,6 +129,8 @@ import { recordMetric } from '../graph/metrics.js'
 import { isDraftStatus, DRAFT_STATUSES, type PlanDraftItem } from '../ledger/plan-diff.js'
 import type { LedgerArtifact } from '../ledger/types.js'
 import { emitTurnNote } from './gate-channel.js'
+// v0.48.4（D247）：turn_note 同内容去重（run 作用域状态由 loop 经 ActContext 下传）
+import { noteDedupCheck, noteDedupRecord, type NoteDedupState } from './turn-note-policy.js'
 import { isPlanTool, isRetiredPlanTool } from './work-class.js'
 // v0.38.1（D177）：清单落库共享管线（task_plan 与正则清单回退共用）
 import { commitPlanDraft } from './plan-commit-pipeline.js'
@@ -378,6 +380,21 @@ export function buildObservationSummary(
  * 相比 v0.18.x 的五档 mark，新增 `paused`（中断待续）与 `verifying`（待验收）——
  * 这两个状态此前无符号，模型会把"暂停"误读成"没开始"从而重做（D131 同源）。
  */
+/**
+ * v0.48.1（D227）原文回显剪辑：不可见格式字符转义 \uXXXX 字面再回显——
+ * 原文夹毒（BOM/零宽等）会被空白折叠与终端渲染吞掉（真机表象：
+ * 「原始文本：{}」却解析失败，无法定罪）。
+ * v0.48.3（D246 / F8b）：从 task_plan 分支提升为模块级（普通 skill 分支的
+ * `_raw` 通用诊断同款需要 —— 逐字节搬移，单一事实源）。
+ */
+const INVISIBLE_FORMAT_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u00AD\u200B-\u200D\u2060-\u2064\u200E\u200F\uFEFF]/g
+
+/** 导出仅为了单测（F8b 诊断回显口径）；生产消费点都在本文件内 */
+export function clipRawArgs(s: string): string {
+  const escaped = s.replace(INVISIBLE_FORMAT_CHARS, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`)
+  return escaped.replace(/\s+/g, ' ').slice(0, 200) + (escaped.length > 200 ? '…' : '')
+}
+
 function renderOverview(items: ReadonlyArray<{ status: string; text: string }>): string {
   return items
     .map((p, i) => {
@@ -469,6 +486,11 @@ export interface ActContext {
   allowedStage?: number
   /** v0.18.0：当前 ReAct 迭代编号（用于 patch payload 的 ts_iteration 字段） */
   iteration?: number
+  /**
+   * v0.48.4（D247）：turn_note 同内容去重的 run 作用域状态（loop 创建，同一引用贯穿
+   * 全部迭代）。缺省 = 不启用去重（单测直调 executeAct 时可省）。
+   */
+  noteDedup?: NoteDedupState
 }
 
 export async function executeAct(
@@ -606,13 +628,8 @@ export async function executeAct(
       //   ② items 是字符串 → 尝试一次解析自动抢救（双重编码形态，修好不报错）；
       //   ③ 其余分场报「缺失 / 实际类型 + 实收参数键」，模型能对着改。
       const rawArgsJson = typeof args._raw === 'string' ? args._raw.trim() : ''
-      // v0.48.1（D227）：不可见格式字符转义 \uXXXX 字面再回显——原文夹毒（BOM/零宽等）
-      // 会被下方空白折叠与终端渲染吞掉（真机表象：「原始文本：{}」却解析失败，无法定罪）
-      const invisibleChars = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u00AD\u200B-\u200D\u2060-\u2064\u200E\u200F\uFEFF]/g
-      const clipRawArgs = (s: string): string => {
-        const escaped = s.replace(invisibleChars, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`)
-        return escaped.replace(/\s+/g, ' ').slice(0, 200) + (escaped.length > 200 ? '…' : '')
-      }
+      // v0.48.1（D227）→ v0.48.3（F8b）：clipRawArgs 已提升为模块级（见 renderOverview 上方），
+      // 此处直接使用；诊断文案与截断口径逐字节不变
       const rescueItemsFromString = (s: string): unknown[] | null => {
         const t = s.trim()
         if (!t.startsWith('[') && !t.startsWith('{')) return null
@@ -842,12 +859,40 @@ export async function executeAct(
           result: { error: errMsg }, resultSummary: errMsg, durationMs, ok: false, errorMessage: errMsg,
         }
       }
+      // v0.48.4（D247）：同内容去重 —— 结论不写 L1，模型不记得自己说过什么，
+      // 会反复投递同一句话刷屏。命中近邻窗口（8 条）内相同签名 → **不投递**，
+      // soft-fail 回执给出最近一次内容摘要 + 出路指引（纪律⑩：不给「再投一次」的出路）。
+      // 被拒的调用**不**入窗（只记成功投递），dupStreak 递增供观测；W3 处据此
+      // 不把它计入 note-policy 的「有输出」，避免重置停滞计数。
+      if (ctx.noteDedup) {
+        const dedup = noteDedupCheck(ctx.noteDedup, text)
+        if (dedup.dup) {
+          ctx.noteDedup.dupStreak += 1
+          const last = dedup.lastText ?? ''
+          const clip = last.length > 120 ? `${last.slice(0, 120)}…` : last
+          const errMsg =
+            `该结论已投递过（最近一次：「${clip}」）。不要重复投递相同内容——` +
+            `请继续执行在途工作；若任务已完成用 task_complete 收尾或直接给出最终答复；` +
+            `有新的阶段性结论时再投递。`
+          logger.warn('Agent', `turn_note dedup blocked (dupStreak=${ctx.noteDedup.dupStreak})`, placeholder.taskId)
+          return {
+            completedStep: { ...placeholder, result: { error: errMsg, dedup: true }, resultSummary: errMsg, durationMs, status: 'failed', errorMessage: errMsg, softFail: true },
+            result: { error: errMsg, dedup: true },
+            resultSummary: errMsg,
+            durationMs,
+            ok: false,
+            errorMessage: errMsg,
+          }
+        }
+      }
       await emitTurnNote({
         taskId: placeholder.taskId,
         iteration: ctx.iteration ?? 0,
         text: text.slice(0, 1000),
         via: 'model',
       })
+      // v0.48.4（D247）：只记成功投递（窗口滚动 + dupStreak 清零）
+      if (ctx.noteDedup) noteDedupRecord(ctx.noteDedup, text)
       const summary = `已向用户投递阶段结论（${Math.min(text.length, 1000)} 字）。`
       logger.info('Agent', `turn_note emitted (${text.length} chars)`, placeholder.taskId)
       return {
@@ -889,6 +934,26 @@ export async function executeAct(
       // （真机：`todo-write` 被拒时真实工具就叫 `todo_update`，只差一个词根）。
       if (!skill) throw new Error(unknownToolError(action.tool, skills.map((s) => skillToolName(s))))
       skillAct = true
+
+      // v0.48.3（D246 / F8b）：_raw-only args 通用自诊断 —— D225 只修了 task_plan，
+      // 其余工具在适配器降级 args={_raw} 时所有参数静默丢失，工具报出与事实不符的
+      // 「path 不能为空」（真机 Windows：file-writer 反复死循环）。现在推广 D225 模式：
+      // 明确告知「arguments 不是合法 JSON、参数未送达」+ 回显原文 + 给出 Windows 路径
+      // 转义写法，模型一轮自愈。修复阶梯（F8a）能修的不走这里；走到这里的是
+      // 截断+转义混合等修复不出的形态 —— 诚实回喂比静默丢参好。
+      const fwArgsRec = (action.args ?? {}) as Record<string, unknown>
+      if (
+        typeof fwArgsRec._raw === 'string' &&
+        Object.keys(fwArgsRec).every((k) => k === '_raw')
+      ) {
+        throw new Error(
+          `参数非法：工具 ${action.tool} 的 arguments 不是合法 JSON，引擎没有收到任何字段` +
+          `（原始文本：${clipRawArgs(fwArgsRec._raw)}）。` +
+          `常见原因：Windows 反斜杠路径未转义（"src\\main\\x.ts" 里的 \\m 是非法转义，` +
+          `应写 "src\\\\main\\\\x.ts" 或改用 / 分隔 "src/main/x.ts"）。` +
+          `请修正参数格式后原样重发本次调用。`,
+        )
+      }
 
       const r = await invokeSkill(skill.id, action.args, skillCtx)
       result = r.result

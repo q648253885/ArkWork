@@ -4,6 +4,9 @@
  * ============================================================ */
 import { isAbsolute, resolve, relative } from 'node:path'
 import { mkdir } from 'node:fs/promises'
+// v0.48.3（F5）：归一化单一事实源在 permissions.ts（不复制实现——纪律⑦；
+// permissions.ts 顶层仅常量表定义，静态导入无副作用，不拖 electron 模块图）
+import { normalizeForProtectedMatch } from '../permissions.js'
 
 /** 文件工具所需的最小 SkillContext，避免循环依赖 registry.ts */
 export interface FileToolContext {
@@ -45,9 +48,14 @@ export function isInsideWorkspace(rel: string): boolean {
   return !rel.startsWith('..') && !isAbsolute(rel)
 }
 
-/** 检查是否命中受保护路径 */
+/**
+ * 检查是否命中受保护路径。
+ * v0.48.3（D241 / F5）：匹配前先过 normalizeForProtectedMatch —— PROTECTED_PATHS
+ * 正则按 posix `/` 分隔建模，Windows 反斜杠绝对路径原样匹配恒 false（守卫恒假）。
+ * posix 上归一化为原样直通（反斜杠是合法文件名字符，不盲替换）。
+ */
 export function isProtectedPath(abs: string): boolean {
-  return PROTECTED_PATHS.some((re) => re.test(abs))
+  return PROTECTED_PATHS.some((re) => re.test(normalizeForProtectedMatch(abs)))
 }
 
 /** 动态获取 workspaceDir；测试环境可传 ctx.workspaceDir 避免加载 db.js */

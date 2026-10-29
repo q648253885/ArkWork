@@ -10,7 +10,7 @@
  * ============================================================ */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -363,5 +363,61 @@ test('hashFile 与 writeText 的 revision / probe 基线三者同口径', async 
     assert.equal(viaFile, viaProbe, 'hashFile 与 probeText 基线必须一致')
     assert.equal(viaWrite, fastHash(Buffer.from('shrink\n')))
     await assert.rejects(() => hashFile('/etc/passwd', dir), (e: FsError) => e.code === 'E_PATH_OUTSIDE_WORKSPACE')
+  })
+})
+
+/* ---------- TC-WRITE-011/012（v0.48.3 D242 / F6 / W6）：rename 撞锁退避重试 ---------- */
+
+test('TC-WRITE-011 rename 撞锁（EPERM×2）→ withLockRetry 退避后成功，内容与 tmp 卫生不破', async () => {
+  await withTmpDir(async (dir) => {
+    const path = join(dir, 'lock-retry.txt')
+    let calls = 0
+    const realRename = rename
+    const res = await writeText(req(path, 'retry-me\n'), {
+      root: dir,
+      io: {
+        rename: async (from: string, to: string) => {
+          calls++
+          if (calls <= 2) {
+            // Windows 杀毒/索引器/OneDrive 瞬时持锁的真实形态（EPERM 带 code）
+            const e = new Error('EPERM: operation not permitted, rename') as NodeJS.ErrnoException
+            e.code = 'EPERM'
+            throw e
+          }
+          return realRename(from, to)
+        },
+      },
+    })
+    assert.equal(calls, 3, '首 2 次撞锁 + 第 3 次成功（退避 25→50ms 吞吐）')
+    assert.equal(res.revision, fastHash(Buffer.from('retry-me\n')))
+    assert.equal(await readFile(path, 'utf-8'), 'retry-me\n', '最终内容正确')
+    assert.deepEqual(await tmpResidue(dir), [], '不得留下 .arkwork-tmp 半成品')
+  })
+})
+
+test('TC-WRITE-012 撞锁重试耗尽 → 按现状抛 E_WRITE_FAILED，目标未动、tmp 清理照旧', async () => {
+  await withTmpDir(async (dir) => {
+    const path = join(dir, 'lock-forever.txt')
+    await writeFile(path, '原始\n', 'utf-8')
+    const before = await readFile(path)
+    let calls = 0
+    const err = await errOf(() =>
+      writeText(req(path, 'never\n'), {
+        root: dir,
+        io: {
+          rename: async () => {
+            calls++
+            const e = new Error('EBUSY: resource busy or locked, rename') as NodeJS.ErrnoException
+            e.code = 'EBUSY'
+            throw e
+          },
+        },
+      }),
+    )
+    assert.ok(err instanceof FsError, '耗尽后包装为 FsError（不裸抛锁错误）')
+    assert.equal((err as FsError).code, 'E_WRITE_FAILED')
+    assert.equal(calls, 5, '默认重试 ×4（25/50/100/200ms+抖动）→ 共 5 次调用后耗尽')
+    assert.deepEqual(await readFile(path), before, '目标文件字节一字节未动（不做直写兜底）')
+    assert.deepEqual(await tmpResidue(dir), [], 'tmp 清理照旧')
   })
 })

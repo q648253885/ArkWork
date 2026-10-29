@@ -8,6 +8,9 @@ import { mkdir, readFile, writeFile, rm, copyFile, unlink, rename, stat } from '
 import { existsSync, readdirSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { randomBytes } from 'node:crypto'
+// v0.48.3（D242 / F6 / W5）：锁类错误判定迁出到 fs/atomic-rename.ts 共享
+// （writeText / file-writer 同款重试需要同一判定 —— 单一事实源；行为同款迁移）
+import { isRenameLockError } from '../fs/atomic-rename.js'
 
 let arkworkDir = ''
 let workspaceDir = ''
@@ -99,11 +102,8 @@ async function readJson<T>(path: string, fallback: T): Promise<T> {
  *     「数据只在内存」——这是落盘场景的实际优先级。
  */
 
-/** rename 撞锁类错误（Windows EPERM/EACCES/EBUSY；POSIX 上一般不出现） */
-function isRenameLockError(err: unknown): boolean {
-  const code = (err as NodeJS.ErrnoException)?.code
-  return code === 'EPERM' || code === 'EACCES' || code === 'EBUSY'
-}
+/** rename 撞锁类错误（Windows EPERM/EACCES/EBUSY；POSIX 上一般不出现）
+ *  —— v0.48.3（W5）迁至 fs/atomic-rename.ts，此处 import（上方），本地定义已删 */
 
 const ATOMIC_RETRIES = [25, 50, 100, 200]
 

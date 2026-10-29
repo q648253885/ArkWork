@@ -21,6 +21,12 @@ import {
   buildPlanCommitNote,
   createNotePolicyState,
   MAX_ROUNDS_WITHOUT_NOTE,
+  // v0.48.4（D247）：同内容去重
+  createNoteDedupState,
+  normalizeNoteSig,
+  noteDedupCheck,
+  noteDedupRecord,
+  NOTE_DEDUP_WINDOW,
 } from '../turn-note-policy.js'
 import type { NotePolicyState } from '../turn-note-policy.js'
 import type { PlanDiffResult } from '../../ledger/plan-diff.js'
@@ -129,4 +135,71 @@ test('TC-NOTE-008 只有"有项转为 done"才自动出结论；其余情况静�
 
   // ⑤ 结论是人话：不含内部状态名
   assert.doesNotMatch(withNext, /pending|running|done\b|status/)
+})
+
+/* ============================================================
+ * 三、v0.48.4（D247）—— turn_note 同内容去重（TC-TND-001…006）
+ *
+ * 现场：结论不写 L1（刻意设计「输出不是输入」），模型每轮重新产出相同结论，
+ * turn_note 反复投递同一句话刷屏（续聊后依然复现）。
+ * 语义：run 作用域、只记成功投递、保守归一化（trim + 空白折叠）。
+ * ============================================================ */
+
+test('TC-TND-001 常量真源 NOTE_DEDUP_WINDOW=8；初始状态空窗零连击', () => {
+  assert.equal(NOTE_DEDUP_WINDOW, 8, '改动常量必须同步本用例与设计文档')
+  const s = createNoteDedupState()
+  assert.deepEqual(s.sigs, [])
+  assert.equal(s.dupStreak, 0)
+})
+
+test('TC-TND-002 未命中放行、命中拦下并给出最近一次内容', () => {
+  const s = createNoteDedupState()
+  noteDedupRecord(s, '已确认方案 A，接下来写实现。')
+  assert.equal(noteDedupCheck(s, '换一个思路重新调研。').dup, false, '不同内容必须放行')
+  const hit = noteDedupCheck(s, '已确认方案 A，接下来写实现。')
+  assert.equal(hit.dup, true, '窗口内同内容 = dup（D247 刷屏的判定核心）')
+  assert.equal(hit.lastText, '已确认方案 A，接下来写实现。', '回执要能引用最近一次投递（出路的对照物）')
+  assert.equal(noteDedupCheck(s, '').dup, false, '空文本不参与判定（act 层已有非空校验，这里防御性放行）')
+})
+
+test('TC-TND-003 保守归一化：空白差异算重复；大小写/标点差异算不同（防误伤）', () => {
+  const s = createNoteDedupState()
+  noteDedupRecord(s, '  已完成  冒烟测试，\n 全绿。  ')
+  assert.equal(noteDedupCheck(s, '已完成 冒烟测试， 全绿。').dup, true, 'trim + 连续空白折叠后相同 = dup')
+  assert.equal(normalizeNoteSig('a  b\t\nc'), 'a b c')
+  assert.equal(noteDedupCheck(s, '已完成冒烟测试全绿').dup, false, '内容不同的结论不得因去重被吞（误伤 = 用户丢信息）')
+})
+
+test('TC-TND-004 窗口滚动：第 9 条入窗后第 1 条出窗（出窗内容允许再次投递）', () => {
+  const s = createNoteDedupState()
+  for (let i = 1; i <= NOTE_DEDUP_WINDOW; i++) noteDedupRecord(s, `结论 ${i}`)
+  assert.equal(noteDedupCheck(s, '结论 1').dup, true, '窗口内（第 1 条仍近邻）→ dup')
+  noteDedupRecord(s, '结论 9')
+  assert.equal(s.sigs.length, NOTE_DEDUP_WINDOW, '窗口恒为 8')
+  assert.equal(noteDedupCheck(s, '结论 1').dup, false, '★ 第 1 条已滚出窗口 → 允许再次投递（限流而非永久禁言）')
+  assert.equal(noteDedupCheck(s, '结论 2').dup, true)
+})
+
+test('TC-TND-005 被拒重复不入窗：dupStreak 连击递增、record 清零（W3 的数据基础）', () => {
+  const s = createNoteDedupState()
+  noteDedupRecord(s, '同一条结论')
+  // 模拟 act 侧被拒路径：check 命中 → 只递增 dupStreak，不调用 record
+  for (let i = 1; i <= 3; i++) {
+    const hit = noteDedupCheck(s, '同一条结论')
+    assert.equal(hit.dup, true)
+    s.dupStreak = i
+  }
+  assert.equal(s.dupStreak, 3, '连续被拒次数供观测/日志（W3 据此不重置 note-policy 停滞计数）')
+  assert.equal(s.sigs.length, 1, '★ 被拒重复不得入窗（否则窗口被同一句话灌满，限流失真）')
+  // 成功投递新内容 → streak 清零
+  noteDedupRecord(s, '新的阶段性结论')
+  assert.equal(s.dupStreak, 0)
+})
+
+test('TC-TND-006 record 空文本防御：不入窗、不清 streak（纯函数不抛错）', () => {
+  const s = createNoteDedupState()
+  s.dupStreak = 2
+  noteDedupRecord(s, '   ')
+  assert.deepEqual(s.sigs, [])
+  assert.equal(s.dupStreak, 2)
 })

@@ -504,14 +504,34 @@ export async function applyOp(l: LedgerFile, op: LedgerOp): Promise<OpResult> {
         // ⚠️ 降级必须发生在 setStatus **内部**（转换合法性检查通过之后）：
         // 此前把 'verifying' 当目标态直接送进状态机 → pending→verifying 非法转换 → 整单失败。
         if (entry.status !== it.status) {
-          const wasVerifyingNeeded = entry.status === 'done' && !(entry.artifact ?? it.artifact)
-          const err = setStatus(l, entry.id, entry.status, op.source, entry.note, false, changed, true)
-          if (err) return fail(err.code, err.message, err.hint)
-          // v0.42.2（D214c）：I2 降级发生后，实际落盘（verifying）与模型意图（done）
-          // 不一致 —— 必须把「事实 + 出路」回给模型，否则回执说「完成」、快照却是
-          // [?]，模型只能反复重交（真机死循环的直接驱动器）。
-          if (wasVerifyingNeeded && it.status === 'verifying') {
-            warnings.push(`项「${it.text.slice(0, 24)}」完成但未声明成果产物，done 已降级 verifying —— 带 artifact 声明重新提交即为 done`)
+          // v0.48.4（D248/F2，方案 B）：cancelled 复活通道 —— 转换表 `cancelled:[]`
+          // 不动，但 reopen 算子的现行落库先例就是「setStatus force=true（保留
+          // I1/I6 等全部不变量检查）+ reopen 留痕 log」。复活走同款：仅此一处
+          // 放行（plan-commit），PlanOps / gates / resume 等其余 setStatus 调用方零变化。
+          // 目标为 running 时 I1 照常生效（已有在跑项 → 整单拒绝，人话报错不静默）。
+          if (it.status === 'cancelled' && !isLedgerTerminal(entry.status)) {
+            const err = setStatus(l, entry.id, entry.status, op.source, entry.note, true, changed, true)
+            if (err) return fail(err.code, err.message, err.hint)
+            it.completedAt = undefined // 复活 = 「已完成」事实一并回退
+            appendLog(l, {
+              at: Date.now(),
+              op: 'reopen',
+              itemId: it.id,
+              from: 'cancelled',
+              to: entry.status,
+              by: op.source,
+              note: 'task_plan 恢复已取消项',
+            })
+          } else {
+            const wasVerifyingNeeded = entry.status === 'done' && !(entry.artifact ?? it.artifact)
+            const err = setStatus(l, entry.id, entry.status, op.source, entry.note, false, changed, true)
+            if (err) return fail(err.code, err.message, err.hint)
+            // v0.42.2（D214c）：I2 降级发生后，实际落盘（verifying）与模型意图（done）
+            // 不一致 —— 必须把「事实 + 出路」回给模型，否则回执说「完成」、快照却是
+            // [?]，模型只能反复重交（真机死循环的直接驱动器）。
+            if (wasVerifyingNeeded && it.status === 'verifying') {
+              warnings.push(`项「${it.text.slice(0, 24)}」完成但未声明成果产物，done 已降级 verifying —— 带 artifact 声明重新提交即为 done`)
+            }
           }
         } else if (entry.note !== undefined && entry.note !== it.note) {
           it.note = entry.note

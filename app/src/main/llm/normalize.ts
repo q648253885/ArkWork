@@ -162,6 +162,21 @@ function parseArgsLoose(s: string): Record<string, unknown> | undefined {
 }
 
 /**
+ * v0.48.3（D246 / F8a）：孤反斜杠 doubling —— Windows 模型在 tool_call arguments
+ * 里发单反斜杠路径（`{"path":"src\main\x.ts"}`），`\m` / `\x` 是**非法 JSON 转义
+ * 序列**，parse 必败（macOS 上模型发 `/` 路径永远合法，故 mac 不复现）。
+ * 把**不被合法转义跟随**的 `\` doubling 成 `\\`；合法转义（`\\` `\"` `\/`
+ * `\b \f \n \r \t` `\uXXXX`）逐字节保留。
+ *
+ * `\u` 特判：`u` 从单字符集合移出、单独按 `\u` + 4 位 hex 判定 —— 否则
+ * `C:\users\x` 的 `\u` 会被误认合法转义前缀而漏修（`\u` + "sers" 并非
+ * `\uXXXX` 十六进制形态，同样是非法转义）。
+ */
+function doubleOrphanBackslashes(s: string): string {
+  return s.replace(/\\(?![\\"/bfnrt]|u[0-9a-fA-F]{4})/g, '\\\\')
+}
+
+/**
  * tool_calls 容错解析（openai 分片聚合后的完整调用数组 → NormalizedToolCall[]）：
  * - id 缺失 / 空串 → 按下标合成稳定 id（同轮内不冲突）；
  * - arguments 为 string → JSON.parse；失败保留原文于 args._raw 并标 malformed；
@@ -196,9 +211,13 @@ export function normalizeToolCalls(
       }
     }
     try {
-      // v0.48.2（D228）：修复阶梯 = 直解（含剥码）→ 剥不可见字符重试（D227）→
+      // v0.48.2（D228）+ v0.48.3（D246/F8a）：修复阶梯 = 直解（含剥码）→
+      // 孤反斜杠 doubling（Windows 单反斜杠路径形态）→ 剥不可见字符重试（D227）→
       // 截断闭合补全（仅 allowTruncationRepair）。每步都必须产出对象形态才算成功。
-      let args = parseArgsLoose(rawArguments) ?? parseArgsLoose(stripInvisibleFormatChars(rawArguments))
+      let args =
+        parseArgsLoose(rawArguments) ??
+        parseArgsLoose(doubleOrphanBackslashes(rawArguments)) ??
+        parseArgsLoose(stripInvisibleFormatChars(rawArguments))
       if (args === undefined && opts?.allowTruncationRepair === true) {
         const closed = closeTruncatedJson(stripInvisibleFormatChars(rawArguments))
         if (closed !== null) args = parseArgsLoose(closed)

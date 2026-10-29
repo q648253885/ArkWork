@@ -240,6 +240,64 @@ test('TC-LN-042 ★ 截断 JSON 闭合补全（v0.48.2 D228②；仅 allowTrunca
   assert.equal(broken.malformed, true)
 })
 
+/* ---------------- ②+ 孤反斜杠 doubling 修复档（v0.48.3 D246 F8a） ---------------- */
+
+test('TC-LN-044 ★ Windows 孤反斜杠路径 doubling 修复：解析失败一轮自愈（D246 主场景）', () => {
+  // 真机根因：Windows 模型发 {"path":"src\main\x.ts"} —— \m / \x 非法转义，
+  // JSON.parse 必败；旧修复阶梯（剥双重编码/剥不可见字符/截断补全）无一能修 →
+  // args 降级 {_raw} → file-writer 报「path 不能为空」（与事实不符）→ 死循环。
+  // 腿①：`src\main\x.ts` 全孤反斜杠 → doubling 后 parse 成功，path 保留真实反斜杠
+  const win = '{"path":"src\\main\\x.ts"}' // JS 字面 = 模型发的单个反斜杠原文
+  const [c1] = normalizeToolCalls([{ id: 'a', name: 'file-writer', arguments: win }])
+  assert.equal(c1.malformed, false, 'doubling 修复后可解析 → 不标 malformed')
+  assert.deepEqual(c1.args, { path: 'src\\main\\x.ts' }, 'path 值 = src\\main\\x.ts（真实反斜杠）')
+  assert.equal(c1.rawArguments, win, 'rawArguments 保留原始原文（诊断可回放）')
+  // 腿②：`C:\users\x` —— \u 后跟非 hex（"sers"），必须整体判 \uXXXX 而非单字符
+  // 误认合法转义前缀（F8a 实现回溯点：u 不可并入单字符集合）
+  const uEdge = '{"path":"C:\\users\\x.ts"}'
+  const [c2] = normalizeToolCalls([{ id: 'b', name: 'file-writer', arguments: uEdge }])
+  assert.equal(c2.malformed, false, '\\u + 非 hex 形态必须修复（特判不漏）')
+  assert.deepEqual(c2.args, { path: 'C:\\users\\x.ts' })
+  // 腿③：混合形态（C:\temp\out.txt 的 \t 是**合法** JSON 转义、\o 非法）——
+  // F8a 只 doubling「非法转义」的孤反斜杠（\o）；\t 是合法转义语义不能动
+  // （动了就破坏 TC-LN-045 的正常 \t 语义）→ parse 成功但 path 已损坏（C:<TAB>emp…）。
+  // 这条静默变体由 F8c 终点守卫兜底（file-writer 控制字符拒绝，见 TC-FW-001）
+  const mixed = '{"path":"C:\\temp\\out.txt"}'
+  const [c3] = normalizeToolCalls([{ id: 'c', name: 'file-writer', arguments: mixed }])
+  assert.equal(c3.malformed, false, 'parse 成功（\\t 合法转义）—— F8a 按设计不干预')
+  assert.deepEqual(
+    c3.args,
+    { path: 'C:\temp\\out.txt' }, // JS 字面：\t = TAB（静默损坏形态，F8c 兜底）
+    '\\t 变 TAB + \\o 被 doubling 修复 —— 三腿分工的边界如实锁定',
+  )
+})
+
+test('TC-LN-045 合法转义零干预：doubling 档不碰本来就合法的 JSON（A4 逐字节）', () => {
+  // 合法转义全家桶（\\ \" \n \uXXXX）：首发直解成功，doubling 档根本不进，
+  // 值逐字节等于 JSON 语义期望 —— mac 侧存量行为零变化。
+  const legal = '{"path":"src\\\\main\\\\x.ts","note":"a\\tb","zh":"\\u4e2d\\u6587"}'
+  const [call] = normalizeToolCalls([{ id: 'x', name: 'file-writer', arguments: legal }])
+  assert.equal(call.malformed, false)
+  assert.deepEqual(call.args, {
+    path: 'src\\main\\x.ts', // JSON \\ → 单反斜杠
+    note: 'a\tb',             // JSON \t → TAB（合法转义的正常语义）
+    zh: '中文',
+  })
+  assert.equal(call.rawArguments, legal)
+})
+
+test('TC-LN-046 posix 零影响：无反斜杠路径不进修复档；真非法 JSON 维持 _raw 降级（A4）', () => {
+  // 腿①：posix 路径（/ 分隔、无 \）—— 与旧路径完全同款，直解成功
+  const [ok] = normalizeToolCalls([{ id: 'x', name: 'file-writer', arguments: '{"path":"/usr/local/x.ts"}' }])
+  assert.equal(ok.malformed, false)
+  assert.deepEqual(ok.args, { path: '/usr/local/x.ts' })
+  // 腿②：真非法 JSON（无反斜杠可修）→ doubling 修不了 → 维持既有 _raw 降级口径
+  const broken = '{"path": "a.txt", '
+  const [bad] = normalizeToolCalls([{ id: 'y', name: 'file-writer', arguments: broken }])
+  assert.equal(bad.malformed, true)
+  assert.deepEqual(bad.args, { _raw: broken })
+})
+
 /* ---------------- ③ normalizeResponse 聚合 ---------------- */
 
 test('TC-LN-043 ★ 截断补全安全阀：finish_reason=length 不补全（v0.48.2 D228② Pi agent loop 原则）', () => {

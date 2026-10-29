@@ -159,7 +159,7 @@ import {
 // v0.38.0（D150）：本 run 工作性质分类 —— 只读白名单唯一事实源（纪律⑧）
 import { classifyRunWork, isReadonlyTool, isPlanWriteTool, normalizeResponseToolNames } from './work-class.js'
 // v0.38.0（D156）：阶段结论兜底投递策略（连续多轮无输出 → 请求进展）
-import { createNotePolicyState, advanceNotePolicy, MAX_ROUNDS_WITHOUT_NOTE } from './turn-note-policy.js'
+import { createNotePolicyState, advanceNotePolicy, MAX_ROUNDS_WITHOUT_NOTE, createNoteDedupState } from './turn-note-policy.js'
 import { sealLedger } from '../ledger/engine.js'
 // v0.34.0（D52）：零产出轮终局守卫（小模型空转 ≤6 轮即优雅暂停）
 import { isStalledRound, planSignature, advanceStallCounter, isStallTerminal, MAX_STALLED_ROUNDS } from './stall.js'
@@ -493,6 +493,9 @@ export async function runReActLoop(
   const toolsThisRun: string[] = []
   // v0.38.0（D156）：阶段结论兜底节流状态（连续 N 轮无输出 → 请求进展）。
   let notePolicy = createNotePolicyState()
+  // v0.48.4（D247）：turn_note 同内容去重状态（run 作用域；经 ActContext 同一引用
+  // 贯穿全部迭代，act 侧只记成功投递。跨 run 不持久化 —— 续聊首轮允许重复一次）。
+  const noteDedup = createNoteDedupState()
   // v0.34.0（D52）：连续「零产出轮」计数 —— 判定见 stall.ts。
   // 用户实测：小模型每轮都成功调只读工具、内容全空，既有保护（无工具调用 /
   // 同签名 / 只读提示）一个都不触发，直到 maxIterations=200（≈100 分钟）。
@@ -1526,7 +1529,8 @@ export async function runReActLoop(
       }
 
       // 并行执行所有 act 调用；已耗尽预算的工具跳过执行，返回合成结果
-      const actCtx: ActContext = { task, agent, signal, coreSkillsEnabled, allowedStage, iteration }
+      // v0.48.4（D247）：noteDedup 同一引用贯穿全部迭代（W1）
+      const actCtx: ActContext = { task, agent, signal, coreSkillsEnabled, allowedStage, iteration, noteDedup }
       const actResults = await Promise.all(
         actions.map((a, i) => {
           if (exhaustedIndices.has(i)) {
@@ -2081,7 +2085,10 @@ export async function runReActLoop(
        * plan-commit 的 done 转移触发），但模型可能整段都不汇报；本兜底保证
        * 连续 MAX_ROUNDS_WITHOUT_NOTE 轮无输出时，引擎主动要求一次进展说明。
        * 计数归零同样只在"有输出"时（`plan` 或 `note`），防刷屏。 */
-      const calledNoteThisRound = actions.some((a) => a.tool === 'turn_note')
+      // v0.48.4（D247/F3）：只统计**执行成功**的 turn_note —— 被同内容去重拒绝的
+      // 调用不算「有输出」，不再重置 note-policy 停滞计数（否则模型可以靠刷被拒
+      // 重复来回避「请说明进展」指令）。
+      const calledNoteThisRound = actions.some((a, i) => a.tool === 'turn_note' && actResults[i]?.ok === true)
       const notePolicyStep = advanceNotePolicy(notePolicy, {
         plan: calledPlanThisRound,
         note: calledNoteThisRound,

@@ -349,9 +349,19 @@ export function diffPlan(args: {
     const cur = current[ci]!
 
     // I8 + 转换表保护：命中则状态保持原值
+    // v0.48.4（D248/F2，方案 B）：cancelled 复活特例 —— 模型经 task_plan 把已取消项
+    // 提交为在途态（todo/doing/blocked → pending/running/blocked）即复活。此支拆自
+    // 原终态保护：cancelled → 非终态**不再保护**，照常产 status op（from=cancelled），
+    // 落库侧（ops.ts plan-commit）配套走 reopen 式留痕（转换表 cancelled:[] 不动）。
+    // 其余终态（done/failed/skipped）维持 I8 保护，且**必须带 warning**（F2a：此前
+    // 模型改不动终态却得不到任何解释，静默拦截 = D248 现场另一半）。
     let protectedHere = false
-    if (isLedgerTerminal(cur.status) && !isLedgerTerminal(wanted)) {
+    if (cur.status === 'cancelled' && !isLedgerTerminal(wanted)) {
+      // 复活放行：不保护（protectedIds 不收），status op 照常生成
+    } else if (isLedgerTerminal(cur.status) && !isLedgerTerminal(wanted)) {
       protectedHere = true
+      const verb = cur.status === 'done' ? '完成' : cur.status === 'failed' ? '失败' : '跳过'
+      warnings.push(`「${cur.text.slice(0, 20)}」已${verb}，不能直接改回进行中（确需重做请以新项提交）`)
     } else if (cur.status !== wanted && !canLedgerTransition(cur.status, wanted)) {
       protectedHere = true
       warnings.push(`「${cur.text.slice(0, 20)}」当前为 ${cur.status}，不能直接转为 ${wanted}，已保持原状`)
@@ -455,12 +465,16 @@ export function resolveParentTarget(
 function buildSummary(ops: readonly PlanDiffOp[]): string {
   const created = ops.filter((o) => o.kind === 'create').length
   const done = ops.filter((o) => o.kind === 'status' && o.to === 'done')
-  const moved = ops.filter((o) => o.kind === 'status' && o.to !== 'done').length
+  // v0.48.4（D248/F2）：cancelled → 在途态单独计「恢复」（复活是用户最关心的动作，
+  // 混进「状态更新」会淹掉 D248 现场最需要看见的信号）
+  const revived = ops.filter((o) => o.kind === 'status' && o.from === 'cancelled' && !isLedgerTerminal(o.to))
+  const moved = ops.filter((o) => o.kind === 'status' && o.to !== 'done' && !(o.kind === 'status' && o.from === 'cancelled' && !isLedgerTerminal(o.to))).length
   const retexed = ops.filter((o) => o.kind === 'retext').length
   const dropped = ops.filter((o) => o.kind === 'drop').length
   const parts: string[] = []
   if (created > 0) parts.push(`新增 ${created} 项`)
   if (done.length > 0) parts.push(`完成：${done.map((o) => `「${o.text.slice(0, 24)}」`).join('、')}`)
+  if (revived.length > 0) parts.push(`恢复 ${revived.length} 项：${revived.map((o) => `「${o.text.slice(0, 24)}」`).join('、')}`)
   if (moved > 0) parts.push(`状态更新 ${moved} 项`)
   if (retexed > 0) parts.push(`更新描述 ${retexed} 项`)
   if (dropped > 0) parts.push(`移除 ${dropped} 项`)

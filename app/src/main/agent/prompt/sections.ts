@@ -23,10 +23,16 @@ import {
 } from './contract.js'
 import { loadSkillFrontmatter } from './gates.js'
 import { logger } from '../../system/logger.js'
+// v0.48.3（D236 / F3）：运行环境简报单一事实源（纯函数，platform 可注入）
+import { platformBrief } from '../../system/platform-brief.js'
 
 /** 各段排序权重（与旧 prompt-assembly ORDER 一一对应；skill 段插在 personality 之后）。 */
 export const SECTION_ORDER = {
   workspaceContext: -100,
+  // v0.48.3（D236 / F3 / W1）：运行环境段 —— OS / shell 形态 / 路径分隔符 / 命令等价
+  // 提示（紧邻 workspaceContext：先说环境，再说规则）。两端都注入（mac 如实写
+  // darwin，信息增强而非行为变更）。
+  platformBrief: -90,
   coreRules: 0,
   personality: 100,
   alwaysOnSkill: 150,
@@ -45,6 +51,23 @@ export const SECTION_ORDER = {
 } as const
 
 /* ---------- 基础六段注册（模块加载即生效） ---------- */
+
+/**
+ * v0.48.3（D236 / F3 / W1）：运行环境段 —— 让模型知道自己在哪个 OS 上。
+ * 此前提示词零平台感知：Windows 上模型照发 ls/cat（全被 cmd 回「不是内部
+ * 或外部命令」），在错误重试里烧轮次。stability='static'（process.platform
+ * 进程内不变 → 逐字节稳定，命中前缀缓存）。
+ */
+registerPromptSection({
+  id: 'platform-brief',
+  order: SECTION_ORDER.platformBrief,
+  slot: { kind: 'system' },
+  stability: 'static',
+  owner: 'core',
+  maxTokens: 200,
+  required: false,
+  build: async () => platformBrief(),
+})
 
 registerPromptSection({
   id: 'workspace-context',

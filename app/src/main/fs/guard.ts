@@ -47,10 +47,26 @@ export const READONLY_PRECEDENCE: readonly ReadonlyReason[] = [
 /**
  * 纯函数：路径归一化后判定 target 是否落在 root 之内（含 root 自身）。
  * 注意 `resolve` 已消化 `..` / `.` / 重复分隔符，因此 `root/a/../../etc` 会被判越界。
+ *
+ * v0.48.3（D244 / F7）：可选 platform 参数（默认 process.platform）。win32 下两侧
+ * 先 toLowerCase 再比较 —— Windows 文件系统大小写不敏感，`c:\ws\app` 必须落在
+ * `C:\ws` 之内（此前 `startsWith` 逐字节比较，大小写不同的合法路径被误判越界
+ * E_PATH_OUTSIDE_WORKSPACE）。posix 逐字节不变（大小写敏感是 POSIX 语义）。
+ * 参数可注入保证 mac 单测能密闭断言两种平台行为。
  */
-export function isInsideRoot(root: string, target: string): boolean {
+export function isInsideRoot(
+  root: string,
+  target: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
   const r = resolve(root)
   const t = resolve(target)
+  if (platform === 'win32') {
+    const rl = r.toLowerCase()
+    const tl = t.toLowerCase()
+    if (tl === rl) return true
+    return tl.startsWith(rl + sep)
+  }
   if (t === r) return true
   return t.startsWith(r + sep)
 }

@@ -23,6 +23,8 @@ import {
   probeText,
 } from './text.js'
 import { assertInWorkspace, assertWritableTarget } from './guard.js'
+// v0.48.3（D242 / F6 / W6）：rename 撞锁退避重试（与 store/db.ts D119 同参）
+import { withLockRetry } from './atomic-rename.js'
 import type { ConflictInfo, WriteTextRequest, WriteTextResult } from '@shared/types/fs'
 
 /* ------------------------------------------------------------
@@ -241,7 +243,13 @@ export async function writeText(
       throw wrapIoError(err, req.path)
     }
     try {
-      await ioRename(tmpPath, target)
+      // v0.48.3（D242 / F6 / W6）：rename 套 withLockRetry —— Windows 上杀毒 / 索引器 /
+      // OneDrive 瞬时持有目标文件（EPERM/EACCES/EBUSY）时退避重试 ×4（25/50/100/200ms+抖动，
+      // 与 store/db.ts D119 同参）。此前撞锁即抛 E_WRITE_FAILED（D119 的防御只覆盖 db 层）。
+      // 语义取舍：重试耗尽仍失败 → 按现状抛 E_WRITE_FAILED（tmp 清理照旧）。
+      // **不做 db.ts 那样的直写兜底** —— 编辑器保存语义下撕裂文件（半旧半新）比保存失败
+      // 更糟；db 层的「内存数据必须落盘」优先级在此不成立，差异写明（设计文档 F6）。
+      await withLockRetry(() => ioRename(tmpPath, target))
     } catch (err) {
       await safeUnlink(tmpPath)
       throw wrapIoError(err, req.path)

@@ -63,6 +63,9 @@ export const REJECT_PATTERNS: RegExp[] = [
   /\bmv\s+.*\s+\/\s*$/,
   // polish7：与 shell-risk.ts 黑名单对齐
   /chmod\s+777\s+\//,
+  // v0.48.3（D238）：Windows 灾难级命令 —— format 格式化卷 / diskpart 磁盘分区管理
+  /\bformat\s+[a-z]:/i,
+  /\bdiskpart\b/,
 ]
 
 /** 工作区内只读主命令（不写磁盘、不发网络；cd 在 spawn 的子 shell 中无持久副作用） */
@@ -72,6 +75,9 @@ const WORKSPACE_READONLY_COMMANDS = new Set([
   // polish7：纯输出 / 哈希 / 路径处理命令，与 echo 同样归 workspace-readonly
   'echo', 'printf', 'md5sum', 'sha1sum', 'sha256sum', 'sha512sum',
   'basename', 'dirname', 'readlink', 'realpath',
+  // v0.48.3（D237）：Windows 只读命令补齐 —— 此前 `dir`/`type` 不在白名单，
+  // 兜底第 7 步判 high-risk，Windows 上每条无害 dir 都要用户确认，自动化断流
+  'dir', 'type', 'findstr', 'fc', 'attrib', 'where',
 ])
 
 /** git 只读子命令（在工作区内归 workspace-readonly） */
@@ -107,6 +113,8 @@ const EXTERNAL_READONLY_COMMANDS = new Set([
   // 把 node 放进白名单可让 Agent 跑 CDP 测试脚本（node _smoke_test.mjs）等无需 60s 确认。
   // 真危险写法（node -e '...rm...'）仍由 OUTPUT_REDIRECT 路径独立捕获。
   'node',
+  // v0.48.3（D237）：Windows 系统信息只读查询
+  'systeminfo', 'tasklist', 'ver',
 ])
 
 /** 工作区内轻度写（低风险，首次确认后本会话记住） */
@@ -127,6 +135,9 @@ const WORKSPACE_LIGHT_WRITE_PATTERNS: RegExp[] = [
   // 仅当目标文件落 workspace 内 → 视为轻写；越出 workspace 仍由路径/重定向分析兜底为 high-risk
   /\bsed\s+-i\b/,
   /\btee\b/,
+  // v0.48.3（D238）：Windows 轻写命令补齐 —— copy/move/ren/md/xcopy/robocopy
+  // 与 cp/mv/mkdir 同级（工作区内轻写）；越界目标由路径分析兜底为 high-risk
+  /\bcopy\b/, /\bmove\b/, /\bren\b/, /\bmd\b/, /\bxcopy\b/, /\brobocopy\b/,
 ]
 
 /**
@@ -145,6 +156,8 @@ const WRITE_SIGNAL_PATTERNS: RegExp[] = [
   /\bpython3?\s+[\w./-]+\.py\b/,
   /\bdeno\s+run\b/,
   /\bgit\s+(add|commit|stash|mv|switch\s+-c)\b/,
+  // v0.48.3（D238）：Windows 轻写同族信号
+  /\bcopy\b/, /\bmove\b/, /\bren\b/, /\bmd\b/, /\bxcopy\b/, /\brobocopy\b/,
 ]
 
 /** 高风险：删除/系统写/网络写/包安装（重定向 > 由 extractRedirectTarget 单独分析，不在此列） */
@@ -173,6 +186,9 @@ const HIGH_RISK_PATTERNS: RegExp[] = [
   /\b(?:curl|wget)\b[^|;&\n]*\|\s*(?:bash|sh|zsh|ksh)\b/,
   // 其他有副作用的系统级操作
   /\bshutdown\b/, /\breboot\b/, /\bdd\b/, /\bmkfs/, /\bopen\s+-a\b/, /\bunzip\b/, /\btar\s+-x\b/,
+  // v0.48.3（D238）：Windows 删除命令与 rm 同级同路径（不加码到 reject——保持两端对称）；
+  // reg 改注册表 = 系统级写，同列 high-risk
+  /\bdel\b/, /\berase\b/, /\brd\b/, /\breg\b/,
 ]
 
 /**
@@ -197,6 +213,18 @@ export const PROTECTED_PATHS: RegExp[] = [
   /(?:^|\/)tasks\.json$/,
 ]
 
+/**
+ * v0.48.3（D241 / F5）：受保护路径匹配前的平台归一化。
+ * PROTECTED_PATHS 正则按 posix `/` 分隔建模，Windows 反斜杠绝对路径
+ * （如 `C:\ws\.git\config`）原样匹配恒 false —— 守卫静默失效（假守卫形态）。
+ * **仅 win32** 把 `\` → `/` 后再匹配；posix 原样返回 —— mac 上反斜杠是
+ * 合法文件名字符，盲目替换会让 `a\.env` 误报受保护。
+ */
+export function normalizeForProtectedMatch(p: string): string {
+  if (process.platform === 'win32') return p.replace(/\\/g, '/')
+  return p
+}
+
 /** v0.15.0：判定命令是否对受保护路径有写动作（含链式重定向 / 重定向目标） */
 function touchesProtectedPath(command: string, cwd: string, workspaceDir: string): boolean {
   const trimmed = command.trim()
@@ -208,13 +236,13 @@ function touchesProtectedPath(command: string, cwd: string, workspaceDir: string
     const stripped = t.replace(/^["']|["']$/g, '')
     if (!stripped) continue
     const abs = isAbsolute(stripped) ? stripped : resolve(workspaceDir || cwd, stripped)
-    if (PROTECTED_PATHS.some((re) => re.test(abs))) return true
+    if (PROTECTED_PATHS.some((re) => re.test(normalizeForProtectedMatch(abs)))) return true
   }
   // 重定向目标（新版 extractRedirectTarget 已内置 fd 复制 / 设备文件排除，返回 null 即跳过）
   const redirect = extractRedirectTarget(effective)
   if (redirect) {
     const abs = isAbsolute(redirect) ? redirect : resolve(workspaceDir || cwd, redirect)
-    if (PROTECTED_PATHS.some((re) => re.test(abs))) return true
+    if (PROTECTED_PATHS.some((re) => re.test(normalizeForProtectedMatch(abs)))) return true
   }
   return false
 }
@@ -232,7 +260,9 @@ export interface RiskAssessment {
 export function baseCommand(command: string): string {
   const trimmed = command.trim()
   const first = trimmed.split(/[\s|;&()]+/)[0] ?? ''
-  return first.replace(/^sudo\s+/, '').split('/').pop() ?? ''
+  // v0.48.3（D239）：同时剥 `/` 与 `\` 路径前缀 —— Windows 上
+  // `C:\Windows\System32\del.exe` 此前解析出带盘符的 base，白名单/风险全误判
+  return first.replace(/^sudo\s+/, '').split(/[\\/]/).pop() ?? ''
 }
 
 /** 解析命令中出现的文件参数（简化：取所有非选项的剩余 token） */
@@ -243,6 +273,11 @@ function extractArgPaths(command: string): string[] {
   const out: string[] = []
   for (let i = 1; i < tokens.length; i++) {
     const t = tokens[i]
+    // v0.48.3（D238）：Windows 风格开关 `/E` `/Q` `/Y`（斜杠+1–2 字母，可带数字）
+    // 不是路径参数 —— `xcopy src dst /E` 此前把 /E 当越界绝对路径，误判 high-risk。
+    // 边界取舍：posix 根下单/双字母目录极罕见；即便误跳过也只是分级偏轻
+    //（allow 而非 confirm），黑名单 / 受保护路径硬墙不受此影响。
+    if (/^\/[A-Za-z]{1,2}\d?$/.test(t)) continue
     if (t.startsWith('-')) continue // 选项
     if (/^[A-Z_]+=/.test(t)) continue // VAR=val
     if (t === '|') continue
@@ -287,6 +322,9 @@ function extractRedirectTarget(command: string): string | null {
   // polish7 修复：/tmp 是普通目录（不是 /dev/null 那种设备文件），写入 /tmp
   // 是越界工作区外 → 应判 high-risk 而不是 null 跳过。之前误把 /tmp 当设备。
   if (/^\/(?:dev\/|proc\/|sys\/)/.test(target)) return null
+  // v0.48.3（D240）：Windows 设备名（nul/con/prn/aux/comN/lptN，大小写不敏感）——
+  // `echo x > nul` 是 cmd 标准空设备写法，此前被误判「写工作区内文件」
+  if (/^(?:nul|con|prn|aux|com\d|lpt\d)$/i.test(target)) return null
   // 纯数字 fd → 不算文件路径
   if (/^\d+$/.test(target)) return null
   // 形如 `&1` / `&2` 等 fd 引用

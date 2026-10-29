@@ -73,6 +73,34 @@ test('file-writer: 禁止写入受保护路径 .env', async () => {
   assert.equal((res as { status: string }).status, 'failed')
 })
 
+/* ---------- v0.48.3（D246 / F8c）：path 控制字符守卫（JSON 转义歧义） ---------- */
+
+test('v0.48.3 TC-FW-001: file-writer path 含控制字符（C:\\temp 的 \\t 已被解析为 TAB）→ 拒绝并给转义指引', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'arkwork-file-tools-'))
+  // 真机静默变体：模型发 "C:\temp\out.txt" → JSON 解析成功但 \t 变 TAB、\o 已被
+  // F8a 修复 → path = "C:<TAB>emp\out.txt"，写入落到诡异路径且无从自查。
+  // F8a 对合法转义语义按设计不干预（见 TC-LN-044 腿③），此形态由终点守卫兜住。
+  const poisoned = 'C:\temp\\out.txt' // JS 字面：\t = TAB（模拟解析后的损坏形态）
+  const res = (await writeFileTest(poisoned, 'x', dir)) as { status: string; error: string }
+  assert.equal(res.status, 'failed', '控制字符 path 必须拒绝，不得落盘')
+  assert.match(res.error, /控制字符/, '错误必须点明控制字符')
+  assert.match(res.error, /\\\\/, '指引必须给出 \\\\ 转义写法')
+  assert.match(res.error, /C:\\temp/, '示例必须点名 C:\\temp 场景')
+})
+
+test('v0.48.3 TC-FW-002: file-editor path 含控制字符 → 同款拒绝（file 不读不写）', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'arkwork-file-tools-'))
+  await writeFileTest('src.js', 'foo', dir)
+  // JS 字面 \t = TAB：模拟 "src\temp.js" 类路径解析后控制字符已进 path 的损坏形态
+  const poisoned = 'src\temp.js'
+  const res = (await editFileTest(poisoned, 'foo', 'bar', dir)) as { status: string; error: string }
+  assert.equal(res.status, 'failed', '控制字符 path 必须拒绝')
+  assert.match(res.error, /控制字符/)
+  // 目标文件未被触碰（守卫先于读发生）
+  const after = await readText(join(dir, 'src.js'))
+  assert.equal(after, 'foo')
+})
+
 /* ---------- v0.17.5：content 非字符串友好错误 ---------- */
 
 test('v0.17.5: file-writer content 传对象 → 明确字段名提示', async () => {

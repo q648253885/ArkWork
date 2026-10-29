@@ -19,6 +19,9 @@ import {
 import { invalidateReadsOf } from './read-repeat-guard.js'
 // v0.31.0 B5：agent 写盘登记（chokidar 批次归因 origin='agent' 的依据；TC-WATCH-003）
 import { markAgentWrite } from '../../fs/agent-writes.js'
+// v0.48.3（D243 / F6 / W7）：writeFile 撞锁退避重试（Windows 杀毒/索引器/OneDrive
+// 瞬时持锁 → EPERM/EACCES/EBUSY；与 store/db.ts D119 同参，×3）
+import { withLockRetry } from '../../fs/atomic-rename.js'
 import { resolveEffectiveMode } from '../session-mode.js'
 import type { SkillContext } from '../registry.js'
 
@@ -43,6 +46,17 @@ export async function fileWriter(
   const rawPath = (args.path ?? '').trim()
   if (!rawPath) {
     return { status: 'failed', error: 'file-writer: path 不能为空' }
+  }
+  // v0.48.3（D246 / F8c）：JSON 转义歧义守卫 —— 模型发 `C:\temp` 这类 Windows 路径时，
+  // `\t` 会被 JSON 解析为制表符（解析**成功**但路径已损坏），写入落到 `C:<TAB>emp`
+  // 形态的诡异路径且无从自查。含控制字符的 path 直接拒绝并给出转义写法指引。
+  if (/[\u0000-\u001F]/.test(rawPath)) {
+    return {
+      status: 'failed',
+      error:
+        `file-writer: path 含控制字符（可能是 JSON 转义歧义，如 "C:\\temp" 的 \\t 被解析为制表符）。` +
+        `请把路径中的反斜杠写成 \\\\ 或改用 / 分隔（如 "C:/temp" 或 "src/main/x.ts"）后重试。`,
+    }
   }
   const workspaceDir = await getWorkspaceDirFromCtx(ctx)
   const { abs, rel } = resolveWorkspacePath(rawPath, workspaceDir)
@@ -85,7 +99,10 @@ export async function fileWriter(
       await logError('Tool', detail, ctx.taskId)
       return { status: 'failed', error: detail }
     }
-    await writeFile(abs, content, 'utf-8')
+    // v0.48.3（D243 / W7）：撞锁退避重试 ×3（25/50/100ms+抖动）—— Windows 杀毒/
+    // 索引器/OneDrive 瞬时持锁消化为不可感知的重试；耗尽仍失败走既有错误链。
+    // 保持直写语义不变（不引入原子写 —— 设计文档 Scope Out ④）。
+    await withLockRetry(() => writeFile(abs, content, 'utf-8'), { retries: 3 })
     // v0.31.0 B5：登记 agent 写盘（5s TTL；未登记只会降级为 external，事件不丢 —— §6.4）
     markAgentWrite(abs)
     const lines = content.split('\n').length
