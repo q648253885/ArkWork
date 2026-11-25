@@ -27,7 +27,9 @@ import { useStore } from '../../store'
 import type { GraphNotice, GraphRow, NodeStatus, ReplanPatch } from '@shared/types/ipc'
 import { tierLabel } from '@shared/types/graph'
 import { sanitizeTierReason } from '../../utils/tier-reason'
-import { buildRoundIndex } from '../../utils/round-filter'
+// v0.49.0（F-B2）：两 Tab 退役（buildRoundIndex / round-filter 整删），
+// 单一清单按 待执行→正在执行→已完成 三层纵向分区（用户裁决，见 versions/v0.49.0/03-interaction.md）
+import { buildPlanSections } from '../../utils/plan-sections'
 import { skippedCountOf, tokensLabelOf } from '../../utils/all-done'
 import { TodoPanel } from './TodoPanel'
 import { useGraph } from '../graph/useGraph'
@@ -42,16 +44,8 @@ import { EmptyState } from '../ui'
 const NARROW_WIDTH = 360
 
 /**
- * 筛选条 4 档（03-interaction.md §P1「筛选条 4 档映射」）。
- * 计数与过滤都基于 `snapshot.rows`（已剔除 goal），保证与进度分母同源。
- */
-// v0.43.0（R4）：两 Tab —— 本轮任务（round === 当前轮次）/ 全部任务
-type FilterKey = 'round' | 'all'
-const FILTER_KEYS: readonly FilterKey[] = ['round', 'all']
-
-/**
  * 不受折叠开关影响的状态（03-interaction.md §P1「边界交互」）。
- * needs_human 恒在置顶区；failed 混在树体里，二者都「永不自动折叠」。
+ * needs_human 已并入「正在执行」区（v0.49.0），failed 混在区体里，二者都「永不自动折叠」。
  */
 const NEVER_FOLD: ReadonlySet<NodeStatus> = new Set<NodeStatus>(['needs_human', 'failed'])
 
@@ -75,8 +69,6 @@ export function TaskPanel() {
   const [dismissed, setDismissed] = useState<Set<string>>(new Set())
   const [width, setWidth] = useState(NARROW_WIDTH)
   const rootRef = useRef<HTMLDivElement>(null)
-  /** 筛选条当前档位：**默认「本轮任务」**（用户诉求：先看这一轮在做什么） */
-  const [filter, setFilter] = useState<FilterKey>('round')
   /** 「定位▾」下拉是否展开 */
   const [locateOpen, setLocateOpen] = useState(false)
 
@@ -104,39 +96,18 @@ export function TaskPanel() {
     })
   }, [])
 
-  /* ---------------- needs_human 置顶（最高视觉优先级） ---------------- */
-  const waitingRows = useMemo(() => rows.filter((r) => r.status === 'needs_human'), [rows])
-
-  /* ---------------- v0.43.0（R4）：轮次判据（账本为准，见 utils/round-filter.ts） ---------------- */
-  // 账本快照 = 唯一真相源（`file.round` / `item.round`）；planItems 只是派生镜像兜底。
+  /* ---------------- v0.49.0（F-B2）：三层分区（单一清单，无 Tab） ---------------- */
+  // 旧轮次判据（buildRoundIndex）随两 Tab 退役 —— replan 断链时「本轮」呈空的根因
+  // （02-prd.md §P2）；ledger 快照仍保留（skippedTotal 完成横幅消费）。
   const ledger = useStore((s) => (s.selectedTaskId ? s.ledgerSnapshots[s.selectedTaskId] : undefined))
-  const roundIndex = useMemo(
-    () => buildRoundIndex({ ledger, planItems: task?.planItems }),
-    [ledger, task?.planItems],
-  )
-  const currentRound = roundIndex.current
-  /** 行的轮次；null = 无法归属（历史行）→ 只进「全部任务」 */
-  const rowRound = useCallback((r: GraphRow): number | null => roundIndex.roundOf(r), [roundIndex])
-
-  /* ---------------- 两 Tab 计数 ---------------- */
-  const filterCounts = useMemo<Record<FilterKey, number>>(
-    () => ({ round: rows.filter((r) => rowRound(r) === currentRound).length, all: rows.length }),
-    [rows, rowRound, currentRound],
-  )
+  const sections = useMemo(() => buildPlanSections(rows), [rows])
+  /** 键盘导航 / hiddenIds 的扁平行序（各区行序拼接，保持分区顺序） */
+  const sectionRows = useMemo(() => sections.flatMap((s) => s.rows), [sections])
 
   /* ---------------- 「定位」候选：needs_human / in_progress / verifying ---------------- */
   const locateRows = useMemo(
     () => rows.filter((r) => r.status === 'needs_human' || r.status === 'in_progress' || r.status === 'verifying'),
     [rows],
-  )
-
-  // 树体：始终剔除 needs_human（已在置顶区渲染）；「本轮任务」= 当前轮次的行
-  const visibleRows = useMemo(
-    () =>
-      rows.filter(
-        (r) => r.status !== 'needs_human' && (filter === 'all' || rowRound(r) === currentRound),
-      ),
-    [rows, filter, rowRound, currentRound],
   )
 
   /** 单行是否处于折叠态：有子节点、非 neverFold、且（全局折叠 或 手动折叠） */
@@ -151,7 +122,7 @@ export function TaskPanel() {
     const graph = g.graph
     const hidden = new Set<string>()
     if (!graph) return hidden
-    for (const r of visibleRows) {
+    for (const r of sectionRows) {
       let p = graph.nodes[r.id]?.parentId
       let guard = 0
       while (p && guard++ < 32) {
@@ -164,7 +135,7 @@ export function TaskPanel() {
       }
     }
     return hidden
-  }, [g.graph, visibleRows, rowById, rowCollapsedOf])
+  }, [g.graph, sectionRows, rowById, rowCollapsedOf])
 
   const notices = useMemo(
     () => (g.snapshot?.notices ?? []).filter((n) => !dismissed.has(`${n.kind}-${n.refId ?? n.text}`)),
@@ -186,7 +157,6 @@ export function TaskPanel() {
   const locateTo = useCallback(
     (id: string) => {
       setLocateOpen(false)
-      setFilter('all')
       setSelectedId(id)
       const graph = g.graph
       if (graph) {
@@ -258,7 +228,7 @@ export function TaskPanel() {
   /* ---------------- 键盘导航（↑↓ 移动 / ←→ 折叠展开 / Enter 打开） ---------------- */
   const onKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
-      const list = [...waitingRows, ...visibleRows]
+      const list = sectionRows
       if (list.length === 0) return
       const idx = list.findIndex((r) => r.id === selectedId)
       if (e.key === 'ArrowDown') {
@@ -290,7 +260,7 @@ export function TaskPanel() {
         openDetail(list[idx].id)
       }
     },
-    [waitingRows, visibleRows, selectedId, openDetail],
+    [sectionRows, selectedId, openDetail],
   )
 
   /* ============================================================
@@ -329,9 +299,6 @@ export function TaskPanel() {
           narrow={narrow}
           foldAll={foldAll}
           onToggleFoldAll={toggleFoldAll}
-          filter={filter}
-          setFilter={setFilter}
-          filterCounts={filterCounts}
           locateRows={locateRows}
           locateOpen={locateOpen}
           setLocateOpen={setLocateOpen}
@@ -410,9 +377,6 @@ export function TaskPanel() {
         narrow={narrow}
         foldAll={foldAll}
         onToggleFoldAll={toggleFoldAll}
-        filter={filter}
-        setFilter={setFilter}
-        filterCounts={filterCounts}
         locateRows={locateRows}
         locateOpen={locateOpen}
         setLocateOpen={setLocateOpen}
@@ -454,57 +418,48 @@ export function TaskPanel() {
         />
       )}
 
-      {/* v0.43.0（R3）：依赖图退役，只保留树视图 */}
+      {/* v0.49.0（F-B2）：依赖图退役后只保留树视图；单一清单 × 三层纵向分区
+          （上=待执行 / 中=正在执行 / 下=已完成，空区整区隐藏，见 03-interaction.md §一） */}
       {(
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden" role="tree" aria-label={t('taskPanel.treeAria')}>
-          {/* needs_human 置顶区 */}
-          {waitingRows.length > 0 && (
-            <div className="shrink-0 border-b border-border-subtle px-3 pt-2">
-              <div className="mb-1 text-2xs tracking-wide text-danger">{t('taskPanel.pinnedLabel')}</div>
-              {waitingRows.map((r) => (
-                <NodeRow
-                  key={`pinned-${r.id}`}
-                  row={r}
-                  expanded={false}
-                  selected={selectedId === r.id}
-                  summary={false}
-                  narrow={narrow}
-                  onSelect={() => {
-                    setSelectedId(r.id)
-                    setCard({ kind: 'needs-human', nodeId: r.id })
-                  }}
-                  onToggle={() => toggle(r.id)}
-                  onOpenDetail={() => openDetail(r.id)}
-                  onMenu={(a) => setMenu({ nodeId: r.id, ...a })}
-                />
-              ))}
-            </div>
-          )}
-
-          {/* 树本体 */}
           <div className="min-h-0 flex-1 overflow-y-auto py-2">
-            {visibleRows.length === 0 && !g.loading && (
+            {sectionRows.length === 0 && !g.loading && (
               <p className="px-3 py-8 text-center text-xs text-text-tertiary">
                 {t('taskPanel.emptyTree')}
               </p>
             )}
-            {visibleRows.map((r) => {
-              if (hiddenIds.has(r.id)) return null
-              return (
-                <NodeRow
-                  key={r.id}
-                  row={r}
-                  expanded={!rowCollapsedOf(r)}
-                  selected={selectedId === r.id}
-                  summary={false}
-                  narrow={narrow}
-                  onSelect={() => setSelectedId(r.id)}
-                  onToggle={() => toggle(r.id)}
-                  onOpenDetail={() => openDetail(r.id)}
-                  onMenu={(a) => setMenu({ nodeId: r.id, ...a })}
-                />
-              )
-            })}
+            {sections.map((section) => (
+              <div key={section.key} data-testid={`plan-section-${section.key}`}>
+                {/* 区标题：{层名} (n) —— 空区已在 buildPlanSections 中整区剔除 */}
+                <div className="mb-1 mt-1.5 flex items-center gap-1.5 px-3">
+                  <span className="text-2xs font-medium tracking-wide text-text-secondary">
+                    {t(`taskPanel.section.${section.key}`)}
+                  </span>
+                  <span className="text-2xs tabular-nums text-text-tertiary">
+                    ({section.rows.length})
+                  </span>
+                  <span className="h-px min-w-2 flex-1 bg-border-subtle" aria-hidden />
+                </div>
+                {section.rows.map((r, i) => {
+                  if (hiddenIds.has(r.id)) return null
+                  return (
+                    <NodeRow
+                      key={r.id}
+                      row={r}
+                      index={i + 1}
+                      expanded={!rowCollapsedOf(r)}
+                      selected={selectedId === r.id}
+                      summary={false}
+                      narrow={narrow}
+                      onSelect={() => setSelectedId(r.id)}
+                      onToggle={() => toggle(r.id)}
+                      onOpenDetail={() => openDetail(r.id)}
+                      onMenu={(a) => setMenu({ nodeId: r.id, ...a })}
+                    />
+                  )
+                })}
+              </div>
+            ))}
           </div>
 
           {/* AC 覆盖条 */}
@@ -601,7 +556,7 @@ export function TaskPanel() {
       {waitingNode && (
         <NeedsHumanCard
           node={waitingNode}
-          hasNext={waitingRows.length > 1}
+          hasNext={rows.filter((r) => r.status === 'needs_human').length > 1}
           error={g.error}
           onSubmit={(p) => g.answerBlock(p)}
           onSkip={(p) => g.answerBlock(p)}
@@ -668,9 +623,6 @@ function PanelHeader({
   narrow,
   foldAll,
   onToggleFoldAll,
-  filter,
-  setFilter,
-  filterCounts,
   locateRows,
   locateOpen,
   setLocateOpen,
@@ -680,9 +632,6 @@ function PanelHeader({
   narrow: boolean
   foldAll: boolean
   onToggleFoldAll: () => void
-  filter: FilterKey
-  setFilter: (v: FilterKey) => void
-  filterCounts: Record<FilterKey, number>
   locateRows: GraphRow[]
   locateOpen: boolean
   setLocateOpen: (v: boolean) => void
@@ -805,30 +754,8 @@ function PanelHeader({
         </div>
       )}
 
-      {/* 控制行：两 Tab（本轮任务 / 全部任务）+ 全局折叠 */}
+      {/* 控制行：v0.49.0 两 Tab 退役，只保留全局折叠 */}
       <div className="mt-2.5 flex min-w-0 flex-wrap items-center gap-2">
-        <span className="inline-flex min-w-0 overflow-x-auto rounded-md border border-border-default bg-bg-surface-2 p-0.5">
-          {FILTER_KEYS.map((k) => {
-            const active = filter === k
-            return (
-              <button
-                key={k}
-                type="button"
-                aria-pressed={active}
-                onClick={() => setFilter(k)}
-                className={`inline-flex items-center gap-1 whitespace-nowrap rounded-sm px-1.5 py-0.5 text-2xs ${
-                  active
-                    ? 'bg-accent-soft font-medium text-accent'
-                    : 'text-text-secondary hover:bg-bg-surface-3 hover:text-text-primary'
-                }`}
-              >
-                {t(`taskPanel.filter.${k}`)}
-                <span className={`tabular-nums ${active ? 'text-accent' : 'text-text-tertiary'}`}>{filterCounts[k]}</span>
-              </button>
-            )
-          })}
-        </span>
-
         <span className="ml-auto flex shrink-0 items-center gap-1">
           {/* v0.43.0（R3）：树/DAG 视图切换退役，只保留树视图；档位徽章移至标题下方独立行（R2） */}
 
@@ -915,36 +842,6 @@ function TierInfoPopover({ tier, reason, onClose }: { tier: number; reason?: str
       </div>
     </div>,
     document.body,
-  )
-}
-
-function SegBtn({
-  active,
-  onClick,
-  label,
-  showText = true,
-  children,
-}: {
-  active: boolean
-  onClick: () => void
-  label: string
-  showText?: boolean
-  children: React.ReactNode
-}) {
-  return (
-    <button
-      type="button"
-      aria-label={label}
-      title={label}
-      aria-pressed={active}
-      onClick={onClick}
-      className={`inline-flex items-center gap-1 whitespace-nowrap rounded-sm px-1.5 py-0.5 text-2xs ${
-        active ? 'bg-accent-soft font-medium text-accent' : 'text-text-tertiary hover:text-text-primary'
-      }`}
-    >
-      {children}
-      {showText && <span>{label}</span>}
-    </button>
   )
 }
 

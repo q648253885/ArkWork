@@ -2575,12 +2575,10 @@
     },
     "viewTree": "树视图",
     "viewDag": "依赖图",
-    "filter": {
-      "all": "全部任务",
-      "todo": "待办",
-      "active": "进行中",
-      "ended": "已结束",
-      "round": "本轮任务"
+    "section": {
+      "pending": "待执行",
+      "active": "正在执行",
+      "done": "已完成"
     },
     "locate": "定位",
     "locateTip": "列出「等待你回答 / 进行中 / 验证中」的节点，选中后滚动到该行",
@@ -2591,8 +2589,7 @@
     "tierOverrideHint": "覆盖会记入修订历史，作为后续判定的参考",
     "loading": "正在加载任务图…",
     "emptyTree": "当前没有可显示的任务行",
-    "treeAria": "任务树",
-    "pinnedLabel": "等你回答 · 已置顶",
+    "treeAria": "任务清单",
     "acceptance": "验收",
     "subtasks": "{{count}} 个子任务",
     "waiting": "等待 {{time}}",
@@ -2808,6 +2805,10 @@
       "conflict": "有冲突",
       "readonly": "只读",
       "lines": "{{count}} 行"
+    },
+    "encoding": {
+      "title": "以所选编码重新加载",
+      "dirtyBlocked": "文件有未保存改动，请先保存后再切换编码"
     },
     "refreshDirtyHint": "文件有未保存改动，请先保存再刷新",
     "readonly": {

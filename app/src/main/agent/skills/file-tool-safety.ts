@@ -2,7 +2,7 @@
  * ArkWork — 文件工具安全边界与日志（v0.16.0）
  * 与主 logger 动态解耦，便于单元测试不加载 electron 模块图。
  * ============================================================ */
-import { isAbsolute, resolve, relative } from 'node:path'
+import { dirname, isAbsolute, resolve, relative } from 'node:path'
 import { mkdir } from 'node:fs/promises'
 // v0.48.3（F5）：归一化单一事实源在 permissions.ts（不复制实现——纪律⑦；
 // permissions.ts 顶层仅常量表定义，静态导入无副作用，不拖 electron 模块图）
@@ -65,9 +65,23 @@ export async function getWorkspaceDirFromCtx(ctx: FileToolContext): Promise<stri
   return getWorkspaceDir()
 }
 
+/**
+ * 父目录解析（纯函数，真值表用例载体）。
+ * v0.49.0（D249）：此前手工切片只识别 `/`（`abs.includes('/') ? abs.slice(...) : ''`），
+ * Windows 上 `path.resolve()` 产出反斜杠绝对路径（如 `C:\ws\src\out.txt`）时 parent
+ * 恒为空串 → 父目录从不创建 → file-writer 写入新子目录必报 ENOENT。
+ * 属 v0.48.3 五根因族（G3 写入链）漏网。改用 `path.dirname`（平台自适应：
+ * posix 与旧逻辑等价；win32 正确切 `\`）；`parent === abs` 为根/裸名守卫。
+ */
+export function parentDirOf(abs: string): string {
+  const parent = dirname(abs)
+  // `.`（posix 裸文件名）与根（parent === abs）都不产父目录，行为与旧实现一致
+  return parent === abs || parent === '.' ? '' : parent
+}
+
 /** 确保父目录存在 */
 export async function ensureParentDir(abs: string): Promise<void> {
-  const parent = abs.includes('/') ? abs.slice(0, abs.lastIndexOf('/')) : ''
+  const parent = parentDirOf(abs)
   if (parent) {
     await mkdir(parent, { recursive: true })
   }

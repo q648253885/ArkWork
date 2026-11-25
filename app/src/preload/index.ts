@@ -287,7 +287,7 @@ const ark: ArkApi = {
     pathKind: (path) => invokeFs('fs:path-kind', path),
     statPath: (path) => invokeFs('fs:stat-path', path),
     probeText: (path) => invokeFs('fs:probe-text', path),
-    readText: (path) => invokeFs('fs:read-text', path),
+    readText: (path, encoding) => invokeFs('fs:read-text', path, encoding),
     writeText: (req) => invokeFs('fs:write-text', req),
     hashFile: (path) => invokeFs('fs:hash-file', path),
     /* ---- v0.31.0 B5：文件能力 P1（§5.3，类型全部从 @shared/types 转发，不重声明） ---- */

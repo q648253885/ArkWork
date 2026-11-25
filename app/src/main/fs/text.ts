@@ -323,6 +323,13 @@ export interface TextProbeDeps {
    * 使 `probeText` 的既有单测与 LLM 工具面调用零影响。
    */
   insideWorkspace?: boolean
+  /**
+   * v0.49.0（F-C2）：手动指定编码 —— 查看器状态条下拉选择后以该编码重新解读文件。
+   * undefined / 'binary' ⇒ 自动探测（默认行为，所有既有调用零影响）。
+   * 守卫：选了可写编码（utf-8 / utf-8-bom）但字节并非严格 UTF-8 时，
+   * 解码已产生 U+FFFD —— 标只读 `non-utf8` 挡住写路径，防止损坏文本写回磁盘。
+   */
+  encodingOverride?: TextEncoding
 }
 
 function humanBytes(n: number): string {
@@ -376,6 +383,9 @@ function missingProbe(absPath: string): TextProbe {
 export async function probeText(absPath: string, deps: TextProbeDeps = {}): Promise<TextProbe> {
   const target = resolve(absPath)
   const maxBytes = deps.maxBytes ?? READONLY_MAX_BYTES
+  // F-C2：'binary' 不是可选查看编码，选它等价于自动探测
+  const override: TextEncoding | undefined =
+    deps.encodingOverride && deps.encodingOverride !== 'binary' ? deps.encodingOverride : undefined
 
   let st: Awaited<ReturnType<typeof stat>>
   try {
@@ -408,7 +418,7 @@ export async function probeText(absPath: string, deps: TextProbeDeps = {}): Prom
     } finally {
       await fh.close()
     }
-    const encoding = detectEncoding(buf)
+    const encoding = override ?? detectEncoding(buf)
     facts = {
       byteLength: st.size,
       lineCount: 0,
@@ -419,7 +429,7 @@ export async function probeText(absPath: string, deps: TextProbeDeps = {}): Prom
     }
   } else {
     buf = await readFile(target)
-    facts = probeBuffer(buf)
+    facts = probeBuffer(buf, override)
   }
   const encoding = facts.encoding
 
@@ -443,6 +453,12 @@ export async function probeText(absPath: string, deps: TextProbeDeps = {}): Prom
   if (!isWritableEncoding(encoding)) {
     candidates.push('non-utf8')
     if (!readonlyDetail) readonlyDetail = encoding.toUpperCase()
+  }
+  // F-C2 手动选码守卫：强制 utf-8 / utf-8-bom 但字节并非严格 UTF-8 ⇒ 解码已有
+  // U+FFFD，若放行保存会把损坏文本写回磁盘。标只读 non-utf8（查看不受影响）。
+  if (override && isWritableEncoding(override) && tryDecode(buf, 'utf-8', true) === null) {
+    candidates.push('non-utf8')
+    if (!readonlyDetail) readonlyDetail = 'INVALID UTF-8'
   }
 
   return {

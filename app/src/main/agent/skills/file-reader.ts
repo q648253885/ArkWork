@@ -10,6 +10,10 @@ import { existsSync } from 'node:fs'
 import { logger } from '../../system/logger.js'
 import type { SkillContext } from '../registry.js'
 import { checkRepeatRead, recordRepeatResult } from './read-repeat-guard.js'
+// v0.49.0（F-C1）：读取自动判编码 —— 复用主进程唯一编码真源（BOM → NUL → 严格
+// UTF-8 → CJK 启发式），不再硬编码 utf-8 读 GBK/Big5 等文件出乱码。
+import { detectEncoding, decodeBuffer } from '../../fs/text.js'
+import type { TextEncoding } from '@shared/types/fs'
 
 export interface FileReaderArgs {
   path: string
@@ -34,6 +38,11 @@ export interface FileReaderResult {
   truncated: boolean
   /** v0.28.0：truncated=true 时给出下次续读应传的 offset（1-based），引导模型分页读完 */
   nextOffset?: number
+  /**
+   * v0.49.0（F-C1）：本次读取实际使用的编码（探测结果）。
+   * `binary` 时 content 是提示语而非文件文本。
+   */
+  encoding?: TextEncoding
 }
 
 /** 给可能长时间挂起的 I/O 加超时保护，超时抛出 Error 走调用方既有失败处理 */
@@ -146,7 +155,23 @@ export async function fileReader(
     }
   }
 
-  const raw = await withTimeout(readFile(abs, 'utf-8'), 15_000, 'file-reader.read')
+  // v0.49.0（F-C1）：先读原始字节再判编码。硬编码 utf-8 读 GBK 文件会产出
+  // 乱码并诱导模型基于乱码做 Edit（oldStr 永不命中）。binary 文件不吐乱码，
+  // 返回明确提示；非 UTF-8 文件按探测编码解码后正常返回（content 是解码文本）。
+  const buf = await withTimeout(readFile(abs), 15_000, 'file-reader.read')
+  const encoding = detectEncoding(buf)
+  if (encoding === 'binary') {
+    logger.info('Tool', `file-reader.read(${args.path}) → binary, ${s.size} bytes`, ctx.taskId)
+    return {
+      path: args.path,
+      content: `（二进制文件，未解析文本：${args.path}，共 ${s.size} 字节。文本类工具无法读取，请改用适合二进制内容的处理方式。）`,
+      lines: 0,
+      size: s.size,
+      truncated: false,
+      encoding,
+    }
+  }
+  const raw = decodeBuffer(buf, encoding)
   const allLines = raw.split('\n')
   // v0.16.6+：支持分页读，避免每次都拉全文
   const sliced = startLine > 0 ? allLines.slice(startLine) : allLines
@@ -163,7 +188,7 @@ export async function fileReader(
       ? `\n\n… (truncated, ${sliced.length - maxLines} more lines, total=${allLines.length}) — 续读请传 offset=${startLine + maxLines + 1}${maxLines ? `、limit=${maxLines}` : ''}`
       : '')
 
-  logger.info('Tool', `file-reader.read(${args.path}) → ${allLines.length} lines, ${s.size} bytes`, ctx.taskId)
+  logger.info('Tool', `file-reader.read(${args.path}) → ${allLines.length} lines, ${s.size} bytes, encoding=${encoding}`, ctx.taskId)
 
   // v0.24.0：记录内容头，供防重读 block 时回带（页级 + 文件级都记录）
   if (!s.isDirectory()) {
@@ -177,6 +202,7 @@ export async function fileReader(
     lines: allLines.length,
     size: s.size,
     truncated,
+    encoding,
   }
   if (truncated) {
     result.nextOffset = startLine + maxLines + 1

@@ -109,18 +109,17 @@ test('TC-PANEL-HDR-004 新增键 foldAllShort / expandAllShort 四语言齐备�
  * 五、布局规则（≥360 / <360 / <300）
  * ============================================================ */
 
-test('TC-PANEL-HDR-005 布局 ≥360px：控件 ml-auto 右对齐、筛选条不换行', () => {
+test('TC-PANEL-HDR-005 ★ v0.49.0 改写：布局 ≥360px —— 控件 ml-auto 右对齐（筛选条随两 Tab 退役）', () => {
   assert.match(
     PANEL,
     /<span className="ml-auto flex shrink-0 items-center gap-1">/,
     '右侧控件组应 ml-auto 右对齐',
   )
-  assert.match(
+  assert.doesNotMatch(
     PANEL,
-    /className="inline-flex min-w-0 overflow-x-auto rounded-md border border-border-default bg-bg-surface-2 p-0\.5"/,
-    '筛选条应横向滚动而非换行',
+    /overflow-x-auto rounded-md border border-border-default bg-bg-surface-2 p-0\.5/,
+    '旧筛选条容器不得残留（v0.49.0 两 Tab 退役）',
   )
-  assert.match(PANEL, /whitespace-nowrap rounded-sm px-1\.5 py-0\.5 text-2xs/, '筛选档位文字应不换行')
 })
 
 test('TC-PANEL-HDR-006 ★ v0.43.0：窄态折叠按钮仍降级纯图标；控制行允许换行', () => {
@@ -133,26 +132,28 @@ test('TC-PANEL-HDR-006 ★ v0.43.0：窄态折叠按钮仍降级纯图标；控�
 })
 
 /* ============================================================
- * 六、关键回归：筛选条后向兼容 + 五态可达 + 轻量模式
+ * 六、关键回归：五态可达 + 轻量模式（★ v0.49.0：筛选条退役后改写）
  * ============================================================ */
 
-test('TC-PANEL-HDR-007 ★ v0.43.0 R4：筛选条改两 Tab（本轮任务 / 全部任务），旧四档退役', () => {
+test('TC-PANEL-HDR-007 ★ v0.49.0 改写：两 Tab 退役，单一清单三层分区；账本快照仍被消费', () => {
+  assert.doesNotMatch(PANEL, /FILTER_KEYS|FilterKey/, '两 Tab 筛选键不得残留')
+  assert.match(PANEL, /buildPlanSections\(rows\)/, '三层分区判据必须接线')
   assert.match(
     PANEL,
-    /const FILTER_KEYS: readonly FilterKey\[\] = \['round', 'all'\]/,
-    '筛选键应恰为 round/all',
+    /ledgerSnapshots\[s\.selectedTaskId\]/,
+    '账本快照仍被消费（skippedTotal 完成横幅）',
   )
-  assert.match(PANEL, /FILTER_KEYS\.map\(/, '筛选条应遍历 FILTER_KEYS 渲染')
-  assert.match(PANEL, /filterCounts\[k\]/, '每档展示计数')
-  assert.match(PANEL, /ledgerSnapshots\[s\.selectedTaskId\]/, '轮次判据取自账本快照（唯一真相源）')
-  assert.doesNotMatch(PANEL, /'todo', 'active', 'ended'/, '旧四档键不得残留')
+  assert.doesNotMatch(PANEL, /taskPanel\.filter\./, '旧筛选条 i18n 引用不得残留')
 })
 
-test('TC-PANEL-HDR-012 ★ v0.43.0 用户反馈①：筛选条**默认档位 = 本轮任务**', () => {
+test('TC-PANEL-HDR-012 ★ v0.49.0 改写：默认档位概念退役 —— 单一清单全量可见（无空 Tab 根因）', () => {
+  assert.doesNotMatch(PANEL, /useState<FilterKey>/, 'filter 状态不得残留（「本轮任务经常不显示」的根因机制整体移除）')
+  // 三区锚点经模板字面量产出（data-testid={`plan-section-${section.key}`}），
+  // 顺序唯一真源在 plan-sections（PLAN_SECTION_KEYS），此处钉「锚点接线形状」
   assert.match(
     PANEL,
-    /const \[filter, setFilter\] = useState<FilterKey>\('round'\)/,
-    '默认 tab 必须是「本轮任务」（用户诉求：先看这一轮在做什么）',
+    /data-testid=\{`plan-section-\$\{section\.key\}`\}/,
+    '三区必须有 plan-section-* 可测锚点',
   )
 })
 
@@ -171,7 +172,7 @@ test('TC-PANEL-HDR-009 ★ v0.43.0 R1：标题 = 本轮目标简介（goal 优�
   assert.match(PANEL, /taskPanel\.roundFallback/, '兜底文案走 i18n（本轮任务）')
 })
 
-test('TC-PANEL-HDR-010 ★ v0.43.0 i18n 新键四语言齐备（roundFallback / filter.round / tierInfo.*）', () => {
+test('TC-PANEL-HDR-010 ★ v0.43.0 i18n 新键四语言齐备（roundFallback / tierInfo.*；filter.* 随 v0.49.0 退役）', () => {
   for (const loc of ['zh', 'en', 'ja', 'ko']) {
     const json = JSON.parse(read(`../../../i18n/locales/${loc}.json`)) as {
       taskPanel?: Record<string, unknown>

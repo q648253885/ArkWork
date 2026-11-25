@@ -2575,12 +2575,10 @@
     },
     "viewTree": "Tree view",
     "viewDag": "Dependency graph",
-    "filter": {
-      "all": "All tasks",
-      "todo": "To do",
-      "active": "Active",
-      "ended": "Ended",
-      "round": "This round"
+    "section": {
+      "pending": "Pending",
+      "active": "In Progress",
+      "done": "Completed"
     },
     "locate": "Locate",
     "locateTip": "Lists nodes that are waiting for you, in progress, or verifying; picking one scrolls to its row",
@@ -2591,8 +2589,7 @@
     "tierOverrideHint": "Overrides are recorded in revisions and used as a reference for later decisions",
     "loading": "Loading task graph…",
     "emptyTree": "No rows to show",
-    "treeAria": "Task tree",
-    "pinnedLabel": "Waiting for you · pinned",
+    "treeAria": "Task list",
     "acceptance": "Acceptance",
     "subtasks": "{{count}} subtasks",
     "waiting": "waiting {{time}}",
@@ -2808,6 +2805,10 @@
       "conflict": "Conflict",
       "readonly": "Read-only",
       "lines": "{{count}} lines"
+    },
+    "encoding": {
+      "title": "Reopen with the selected encoding",
+      "dirtyBlocked": "This file has unsaved changes — save it before switching encoding"
     },
     "refreshDirtyHint": "This file has unsaved changes — save it before refreshing",
     "readonly": {

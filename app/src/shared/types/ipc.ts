@@ -55,6 +55,7 @@ import type {
   FsBatchEvent,
   ListPathsResult,
   ReadTextResult,
+  TextEncoding,
   TextProbe,
   WatchState,
   WriteTextRequest,
@@ -1530,8 +1531,8 @@ export interface ArkApi {
     statPath: (path: string) => Promise<TextProbe>
     /** 编码 / EOL / BOM / 只读原因 / 快速哈希探测 */
     probeText: (path: string) => Promise<TextProbe>
-    /** 读文本 + probe —— 编辑器打开的唯一入口 */
-    readText: (path: string) => Promise<ReadTextResult>
+    /** 读文本 + probe —— 编辑器打开的唯一入口。v0.49.0（F-C2）：encoding 为手动选码覆盖 */
+    readText: (path: string, encoding?: TextEncoding) => Promise<ReadTextResult>
     /**
      * 原子写 + CAS 冲突检测 + 编码保真。
      * 失败时 reject 的 Error 带 `code`（`E_CONFLICT` 等）与 `payload`（ConflictInfo）——

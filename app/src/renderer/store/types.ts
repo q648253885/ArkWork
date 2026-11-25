@@ -54,7 +54,7 @@ import type {
 } from '@shared/types/ipc'
 import type { PermissionMode, ResolvedRules, PermissionRuleEntry, PermissionRuleBehavior } from '@shared/types/permission'
 // v0.31.0 B2：编辑器文件能力的类型真源
-import type { ConflictInfo, EditorDocMeta } from '@shared/types/fs'
+import type { ConflictInfo, EditorDocMeta, TextEncoding } from '@shared/types/fs'
 // v0.31.0 B3：交互区展示模型（层级骨架）
 import type { FlowViewMode } from '@shared/types/flow'
 import type { SaveOutcome } from '../services/editorDoc'
@@ -762,6 +762,8 @@ export interface AppState {
   revertDocToDisk: (path: string) => Promise<void>
   /** 重新探测（只读态出口）；文档 dirty 时不动 hash 基线 */
   reprobeDoc: (path: string) => Promise<void>
+  /** v0.49.0（F-C2）：以手动指定编码重新加载文档（dirty / 保存中 → 拒绝并提示） */
+  reopenDocWithEncoding: (path: string, encoding: TextEncoding) => Promise<void>
 
   // ---- 文件树 ----
   files: FsNode[]

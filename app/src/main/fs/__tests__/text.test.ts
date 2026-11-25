@@ -326,3 +326,63 @@ test('readText 语言判定复用 workspace 扩展名表', async () => {
     assert.equal(await readFile(path, 'utf-8'), '# t\n')
   })
 })
+
+/* ---------- v0.49.0（F-C2）：手动选码 encodingOverride ---------- */
+
+test('TC-TEXT-011 encodingOverride=gbk：GBK 字节按 GBK 解码，仍标只读 non-utf8', async () => {
+  await withTmpDir(async (dir) => {
+    const path = join(dir, 'gbk.txt')
+    // '你好' 的 GBK 字节
+    await writeFile(path, Buffer.from([0xc4, 0xe3, 0xba, 0xc3, 0x0a]))
+    const { probe, content } = await readText(path, { encodingOverride: 'gbk' })
+    assert.equal(probe.encoding, 'gbk')
+    assert.equal(content, '你好\n', '强制 GBK 必须解出「你好」')
+    assert.equal(probe.readonlyReason, 'non-utf8', '非可写编码恒只读（写路径恒 UTF-8）')
+  })
+})
+
+test('TC-TEXT-012 encodingOverride=utf-8 对 GBK 字节：守卫生效 → 只读 INVALID UTF-8，写路径被挡', async () => {
+  await withTmpDir(async (dir) => {
+    const path = join(dir, 'gbk-as-utf8.txt')
+    await writeFile(path, Buffer.from([0xc4, 0xe3, 0xba, 0xc3, 0x0a]))
+    const { probe, content } = await readText(path, { encodingOverride: 'utf-8' })
+    assert.equal(probe.encoding, 'utf-8')
+    assert.equal(probe.readonlyReason, 'non-utf8', '强制 utf-8 但字节非法 ⇒ 必须挡写路径（防 U+FFFD 写回）')
+    assert.equal(probe.readonlyDetail, 'INVALID UTF-8')
+    assert.notEqual(content, null, '查看不受影响：content 仍可预览')
+  })
+})
+
+test('TC-TEXT-013 encodingOverride=utf-8 对严格 UTF-8 文件：可编辑不变（回归腿）', async () => {
+  await withTmpDir(async (dir) => {
+    const path = join(dir, 'u8.txt')
+    await writeFile(path, '中文\n', 'utf-8')
+    const { probe, content } = await readText(path, { encodingOverride: 'utf-8' })
+    assert.equal(probe.encoding, 'utf-8')
+    assert.equal(probe.readonlyReason, null, '合法 UTF-8 强制 utf-8 后必须仍可编辑')
+    assert.equal(content, '中文\n')
+  })
+})
+
+test('TC-TEXT-014 encodingOverride=utf-16le：带 BOM 的 UTF-16LE 按 BOM 剥离后解码', async () => {
+  await withTmpDir(async (dir) => {
+    const path = join(dir, 'u16le.txt')
+    await writeFile(path, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('中文\n', 'utf16le')]))
+    const { probe, content } = await readText(path, { encodingOverride: 'utf-16le' })
+    assert.equal(probe.encoding, 'utf-16le')
+    assert.equal(content, '中文\n', 'BOM 必须剥离，正文直接可读')
+  })
+})
+
+test('TC-TEXT-015 encodingOverride=binary / undefined：等价自动探测（既有行为零变化）', async () => {
+  await withTmpDir(async (dir) => {
+    const path = join(dir, 'auto.txt')
+    await writeFile(path, Buffer.from([0xc4, 0xe3, 0xba, 0xc3, 0x0a]))
+    const p1 = await probeText(path)
+    const p2 = await probeText(path, { encodingOverride: undefined })
+    const p3 = await probeText(path, { encodingOverride: 'binary' })
+    assert.equal(p1.encoding, p2.encoding)
+    assert.equal(p1.encoding, p3.encoding)
+    assert.equal(p1.readonlyReason, p3.readonlyReason)
+  })
+})

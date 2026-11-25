@@ -28,6 +28,11 @@ export interface NodeRowProps {
   summary: boolean
   /** 窄面板降级：隐藏非关键元信息，保证「状态图标 + key + 标题」单行可读 */
   narrow?: boolean
+  /**
+   * v0.49.0（F-B3）：分区内序号（1 起，等宽字重），渲染在状态图标之前 ——
+   * 用户诉求「每个任务都有序号，方便后续了解进度」；未传时不渲染（回落兼容）。
+   */
+  index?: number
   /** 点击整行 */
   onSelect: () => void
   /** 点击折叠箭头 */
@@ -44,6 +49,7 @@ function NodeRowImpl({
   selected,
   summary,
   narrow = false,
+  index,
   onSelect,
   onToggle,
   onOpenDetail,
@@ -108,6 +114,13 @@ function NodeRowImpl({
         </button>
       ) : (
         <span className="w-3 shrink-0" aria-hidden />
+      )}
+
+      {/* v0.49.0（F-B3）：分区内序号（等宽，弱化色，不抢状态图标语义） */}
+      {index !== undefined && (
+        <span className="w-5 shrink-0 text-right font-mono text-2xs tabular-nums text-text-tertiary" aria-hidden>
+          {index}
+        </span>
       )}
 
       {/* 状态图标 */}

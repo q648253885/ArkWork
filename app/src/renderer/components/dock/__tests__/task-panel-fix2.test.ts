@@ -46,35 +46,42 @@ test('TC-FIX2-002 needs_human / failed 节点永不自动折叠', () => {
 })
 
 /* ============================================================
- * 二、四档筛选（全部 / 待办 / 进行中 / 已结束）
+ * 二、任务清单信息架构（★ v0.49.0 改写：两 Tab 退役 → 三层分区）
  * ============================================================ */
 
-test('TC-FIX2-003 ★ v0.43.0 R4 改写：筛选项恰为两 Tab 且顺序固定（本轮任务 / 全部任务）', () => {
-  assert.match(
-    PANEL,
-    /const FILTER_KEYS: readonly FilterKey\[\] = \['round', 'all'\]/,
-    '筛选键应恰为 round/all',
-  )
+test('TC-FIX2-003 ★ v0.49.0 改写：两 Tab（本轮任务 / 全部任务）整体退役', () => {
+  assert.doesNotMatch(PANEL, /FILTER_KEYS/, 'FILTER_KEYS 不得残留（v0.49.0 用户裁决：只保留一份任务清单）')
+  assert.doesNotMatch(PANEL, /FilterKey/, 'FilterKey 类型不得残留')
+  assert.doesNotMatch(PANEL, /setFilter|filterCounts/, 'Tab 切换状态与计数不得残留')
 })
 
-test('TC-FIX2-004 ★ v0.43.0 R4 改写：状态分组筛选退役，轮次判据以**账本快照**为唯一来源', () => {
-  // 旧「待办/进行中/已结束」状态映射随四档筛选一起退役；
-  // 「本轮任务」= rowRound(row) === currentRound，而轮次取自 **账本快照**
-  // （`planItems` 自 v0.37.0 起是派生镜像、不带 round，不能再当判据来源）。
-  assert.doesNotMatch(PANEL, /FILTER_STATUSES/, '旧状态映射表不得残留')
-  assert.match(PANEL, /rowRound\(r\) === currentRound/, '本轮过滤判据必须存在')
-  assert.doesNotMatch(PANEL, /roundById/, '旧「planItems 建 map」的轮次 join 必须退役')
+test('TC-FIX2-004 ★ v0.49.0 改写：轮次展示判据退役，三层分区判据接线', async () => {
+  // 旧「本轮/全部」轮次判据（buildRoundIndex）随两 Tab 退役 —— replan 断链时
+  // 「本轮」呈空的根因（docs/versions/v0.49.0/02-prd.md §P2）；
+  // 账本数据模型零变更，仅展示层不再消费。
+  // 否定腿走剥注释源（纪律㉒）：TaskPanel 退役注释里允许提及旧名，代码里禁止。
+  const { stripComments } = await import('@shared/utils/source-guard.js')
+  const code = stripComments(PANEL)
+  assert.doesNotMatch(code, /buildRoundIndex/, 'buildRoundIndex 代码引用不得残留')
   assert.match(
     PANEL,
-    /buildRoundIndex\(\{ ledger, planItems: task\?\.planItems \}\)/,
-    '轮次索引须由账本快照构建（planItems 仅兜底）',
+    /buildPlanSections\(rows\)/,
+    '三层分区判据必须接线（唯一来源 utils/plan-sections.ts）',
   )
+  assert.match(PANEL, /plan-sections/, '分区判据 import 自 plan-sections 模块')
 })
 
-test('TC-FIX2-005 筛选条渲染每档的 i18n 标签与计数（tabular-nums）', () => {
-  assert.match(PANEL, /FILTER_KEYS\.map\(/, '筛选条应遍历 FILTER_KEYS 渲染')
-  assert.match(PANEL, /t\(`taskPanel\.filter\.\$\{k\}`\)/, '每档标签走 i18n')
-  assert.match(PANEL, /filterCounts\[k\]/, '每档展示计数')
+test('TC-FIX2-005 ★ v0.49.0 改写：三层分区渲染 —— 区标题 i18n + 计数 + 空区隐藏', () => {
+  assert.match(PANEL, /sections\.map\(/, '清单应遍历分区渲染')
+  assert.match(PANEL, /t\(`taskPanel\.section\.\$\{section\.key\}`\)/, '区标题走 i18n')
+  assert.match(PANEL, /section\.rows\.length/, '区标题展示计数')
+  assert.doesNotMatch(PANEL, /pinnedLabel|置顶区/, 'needs_human 置顶区退役（并入「正在执行」层）')
+})
+
+test('TC-FIX2-011 ★ v0.49.0 新增：分区内序号接线（NodeRow index prop + 区内 1 起连续）', () => {
+  assert.match(ROW, /index\?: number/, 'NodeRow 应接受 index 序号 prop（F-B3）')
+  assert.match(PANEL, /index=\{i \+ 1\}/, '每行传分区内序号（1 起）')
+  assert.match(ROW, /tabular-nums/, '序号等宽数字，防跳动')
 })
 
 /* ============================================================
@@ -95,9 +102,9 @@ test('TC-FIX2-007 行内菜单为绝对定位浮层：不占常态宽度、不�
   )
 })
 
-test('TC-FIX2-008 面板向两处 NodeRow 传入 narrow（置顶区 + 树本体）', () => {
+test('TC-FIX2-008 ★ v0.49.0 改写：面板向 NodeRow 传入 narrow（置顶区已退役，单一渲染点）', () => {
   const hits = PANEL.match(/<NodeRow[\s\S]*?narrow=\{narrow\}/g) ?? []
-  assert.ok(hits.length >= 2, `两处 NodeRow 都应传 narrow，实际 ${hits.length} 处`)
+  assert.ok(hits.length >= 1, `NodeRow 应传 narrow，实际 ${hits.length} 处`)
   assert.match(PANEL, /const narrow = width < NARROW_WIDTH/, 'narrow 由面板宽度实时计算')
   assert.match(PANEL, /const NARROW_WIDTH = 360/, '窄面板阈值应为 360px')
 })
@@ -114,18 +121,19 @@ test('TC-FIX2-009 定位滚动依赖 NodeRow 的 data-node-id 选择器（两处
  * 四、i18n 四语齐备（zh / en / ja / ko）
  * ============================================================ */
 
-test('TC-FIX2-010 四语均具备筛选 / 定位 / 进度 / 折叠词条', () => {
+test('TC-FIX2-010 ★ v0.49.0 改写：四语均具备三层分区 / 定位 / 进度 / 折叠词条', () => {
   for (const loc of ['zh', 'en', 'ja', 'ko']) {
     const json = JSON.parse(read(`../../../i18n/locales/${loc}.json`)) as {
       taskPanel?: Record<string, unknown>
     }
     const tp = json.taskPanel
     assert.ok(tp, `${loc}.json 缺 taskPanel 命名空间`)
-    const filter = tp!.filter as Record<string, unknown> | undefined
-    assert.ok(filter, `${loc}.json 缺 taskPanel.filter`)
-    for (const k of ['all', 'round']) {
-      assert.ok(typeof filter![k] === 'string', `${loc}.json 缺 taskPanel.filter.${k}`)
+    const section = tp!.section as Record<string, unknown> | undefined
+    assert.ok(section, `${loc}.json 缺 taskPanel.section`)
+    for (const k of ['pending', 'active', 'done']) {
+      assert.ok(typeof section![k] === 'string', `${loc}.json 缺 taskPanel.section.${k}`)
     }
+    assert.ok(!('filter' in tp!), `${loc}.json 旧 taskPanel.filter 应已退役`)
     for (const k of ['locate', 'locateTip', 'progressTip', 'foldAll']) {
       assert.ok(typeof tp![k] === 'string', `${loc}.json 缺 taskPanel.${k}`)
     }

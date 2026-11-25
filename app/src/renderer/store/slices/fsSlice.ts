@@ -93,6 +93,7 @@ export const fsSlice: StateCreator<
     | 'saveDoc'
     | 'revertDocToDisk'
     | 'reprobeDoc'
+    | 'reopenDocWithEncoding'
   >
 > = (set, get) => {
   /** 把 SaveOutcome 写回 store（三态语义严格对齐 §6.3 时序） */
@@ -411,6 +412,50 @@ export const fsSlice: StateCreator<
         if (res.content !== null) putInitialText(path, res.content)
         if (!current.editable && fresh.editable) {
           get().pushToast({ type: 'success', message: i18n.t('editor.readonly.action.retry'), duration: 2500 })
+        }
+      } catch (err) {
+        get().pushToast({ type: 'danger', message: friendlyError(err), duration: 4000 })
+      }
+    },
+
+    /**
+     * v0.49.0（F-C2）：以手动指定编码重新加载文档（查看器状态条编码下拉）。
+     *  - dirty / 保存中 → 拒绝并提示（重新解码会覆盖缓冲区，绝不静默丢弃用户内容）；
+     *  - 成功：fresh doc（createEditorDoc 重算 editable / viewMode）+ 缓冲区替换 +
+     *    hash 基线前移；旧冲突态一并清除（基线已换）。
+     *  - 写路径不受影响：保存恒为 UTF-8（writeText 的编码保真纪律不变）。
+     */
+    reopenDocWithEncoding: async (path, encoding) => {
+      const current = get().docs[path]
+      if (!current) return
+      if (current.dirty || current.saveState === 'saving') {
+        get().pushToast({
+          type: 'warning',
+          message: i18n.t('editor.encoding.dirtyBlocked'),
+          duration: 4000,
+        })
+        return
+      }
+      try {
+        const res = await ark.fs.readText(path, encoding)
+        if (res.content === null) {
+          get().pushToast({
+            type: 'warning',
+            message: readonlyToastMessage(createEditorDoc(res.probe, res.language)),
+            duration: 4000,
+          })
+          return
+        }
+        const fresh = createEditorDoc(res.probe, res.language, current.openedAt)
+        set((s) => {
+          const conflicts = { ...s.conflicts }
+          delete conflicts[path]
+          return { docs: { ...s.docs, [path]: fresh }, conflicts }
+        })
+        putInitialText(path, res.content)
+        getEditorHandle(path)?.setText(res.content, { markClean: true })
+        if (!fresh.editable && fresh.readonlyReason) {
+          get().pushToast({ type: 'warning', message: readonlyToastMessage(fresh), duration: 4000 })
         }
       } catch (err) {
         get().pushToast({ type: 'danger', message: friendlyError(err), duration: 4000 })

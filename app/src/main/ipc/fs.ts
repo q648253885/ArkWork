@@ -197,11 +197,11 @@ export function registerFsHandlers(): void {
     }
   })
 
-  /** 读文本 + probe —— **编辑器打开的唯一入口**（§5.2） */
-  ipcMain.handle('fs:read-text', async (_e, path: string) => {
+  /** 读文本 + probe —— **编辑器打开的唯一入口**（§5.2）。v0.49.0（F-C2）：encoding 为手动选码覆盖 */
+  ipcMain.handle('fs:read-text', async (_e, path: string, encoding?: TextEncoding) => {
     try {
       const { absPath, insideWorkspace } = await probeReadablePath(path)
-      return await readText(absPath, { insideWorkspace })
+      return await readText(absPath, { insideWorkspace, encodingOverride: encoding })
     } catch (err) {
       throwEncodedFsError(err)
     }

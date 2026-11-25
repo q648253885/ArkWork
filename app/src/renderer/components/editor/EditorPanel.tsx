@@ -23,11 +23,32 @@ import { ReadonlyCard } from './ReadonlyCard'
 import { encodingLabel } from '../../services/editorDoc'
 import { getEditorHandle } from '../../services/savePipeline'
 import { peekInitialText } from '../../services/editorSession'
+import type { TextEncoding } from '@shared/types/fs'
 
 export interface EditorPanelProps {
   path: string
   /** 只读渲染内容（由 PreviewWindow 提供：分屏/只读视图用，避免编辑器反向依赖各渲染器） */
   renderPreview?: React.ReactNode
+}
+
+/**
+ * v0.49.0（F-C2）：手动选码候选（不含 binary —— 选它没有意义）。
+ * 选择后以该编码重新加载文档；写路径不变（保存恒为 UTF-8 / UTF-8 BOM）。
+ */
+const ENCODING_OPTIONS: ReadonlyArray<{ value: TextEncoding; label: string }> = [
+  { value: 'utf-8', label: 'UTF-8' },
+  { value: 'utf-8-bom', label: 'UTF-8 BOM' },
+  { value: 'utf-16le', label: 'UTF-16LE' },
+  { value: 'utf-16be', label: 'UTF-16BE' },
+  { value: 'gbk', label: 'GBK' },
+  { value: 'gb18030', label: 'GB18030' },
+  { value: 'big5', label: 'Big5' },
+  { value: 'shift_jis', label: 'Shift_JIS' },
+  { value: 'latin1', label: 'Latin-1' },
+]
+
+function encodingOptionLabel(encoding: TextEncoding): string {
+  return ENCODING_OPTIONS.find((o) => o.value === encoding)?.label ?? encoding.toUpperCase()
 }
 
 export default function EditorPanel({ path, renderPreview }: EditorPanelProps) {
@@ -134,7 +155,8 @@ export default function EditorPanel({ path, renderPreview }: EditorPanelProps) {
         line={sel.line}
         col={sel.col}
         language={doc.language}
-        encoding={encodingLabel(doc)}
+        encoding={doc.encoding}
+        eolLabel={encodingLabel(doc)}
         dirty={doc.dirty}
         saving={doc.saveState === 'saving'}
         conflict={!!conflict}
@@ -146,6 +168,7 @@ export default function EditorPanel({ path, renderPreview }: EditorPanelProps) {
 
 /* ------------------------------------------------------------
  * 状态条（原型 07：行 9, 列 62 · TypeScript · UTF-8 · CRLF · 未保存）
+ * v0.49.0（F-C2）：编码段由纯展示改为下拉 —— 手动选码后以该编码重新加载。
  * ---------------------------------------------------------- */
 
 function EditorStatusBar(props: {
@@ -153,14 +176,17 @@ function EditorStatusBar(props: {
   line: number
   col: number
   language: string
-  encoding: string
+  encoding: TextEncoding
+  /** 编码 + EOL 组合文案（encodingLabel）：`GBK · CRLF · 无末尾换行`，用于 EOL 段展示 */
+  eolLabel: string
   dirty: boolean
   saving: boolean
   conflict: boolean
   editable: boolean
 }) {
-  const { path, line, col, language, encoding, dirty, saving, conflict, editable } = props
+  const { path, line, col, language, encoding, eolLabel, dirty, saving, conflict, editable } = props
   const { t } = useTranslation()
+  const reopenDocWithEncoding = useStore((s) => s.reopenDocWithEncoding)
   const state = saving
     ? { label: t('editor.status.saving'), cls: 'text-text-tertiary' }
     : conflict
@@ -169,13 +195,29 @@ function EditorStatusBar(props: {
         ? { label: t('editor.status.dirty'), cls: 'text-warning' }
         : { label: t('editor.status.saved'), cls: 'text-success' }
 
+  // EOL 段 = 组合文案去掉首个编码段（`UTF-8 · CRLF · 无末尾换行` → `CRLF · 无末尾换行`）
+  const eolPart = eolLabel.slice(eolLabel.indexOf('·') + 1).trim()
+
   return (
     <div className="flex items-center gap-2 h-6 px-3 flex-shrink-0 bg-bg-surface border-t border-border-subtle">
       <span className="text-2xs text-text-tertiary font-mono tabular flex-shrink-0">
         {t('editor.status.lineCol', { line, col })}
       </span>
       <span className="text-2xs text-text-tertiary flex-shrink-0">{language}</span>
-      <span className="text-2xs text-text-tertiary font-mono flex-shrink-0">{encoding}</span>
+      <select
+        data-testid="encoding-select"
+        title={t('editor.encoding.title')}
+        value={encoding}
+        onChange={(e) => void reopenDocWithEncoding(path, e.target.value as TextEncoding)}
+        className="text-2xs text-text-tertiary font-mono flex-shrink-0 bg-transparent outline-none hover:text-text-secondary cursor-pointer"
+      >
+        {ENCODING_OPTIONS.map((o) => (
+          <option key={o.value} value={o.value} className="bg-bg-surface text-text-primary">
+            {o.label}
+          </option>
+        ))}
+      </select>
+      <span className="text-2xs text-text-tertiary font-mono flex-shrink-0">{eolPart}</span>
       {!editable && (
         <span className="text-2xs text-warning flex-shrink-0">{t('editor.status.readonly')}</span>
       )}
