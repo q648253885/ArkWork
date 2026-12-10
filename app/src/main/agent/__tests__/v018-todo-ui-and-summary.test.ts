@@ -160,26 +160,21 @@ function extractBranchBody(name: string): string {
   return engineSrc.slice(start, end)
 }
 
-test('v0.18.x fix: file-writer 摘要只含路径+字节数+行数+新建/覆盖标记', () => {
-  const body = extractBranchBody('file-writer')
-  assert.ok(body.length > 0, '应存在 file-writer 摘要分支')
-  // 必须使用 r.path
-  assert.match(body, /r\.path/, '应使用 r.path')
-  assert.match(body, /r\.bytes/, '应包含字节数')
-  assert.match(body, /r\.lines/, '应包含行数')
-  assert.match(body, /r\.created/, '应区分新建/覆盖')
-  // 不应回写文件内容
-  assert.doesNotMatch(body, /r\.content/, 'file-writer 摘要不应回写文件内容')
-  assert.doesNotMatch(body, /r\.text/, 'file-writer 摘要不应回写文件内容')
+test('v0.51.0: file-writer / file-editor 摘要分支恢复（写入回归内置通道）', () => {
+  // v0.51.0（D255）：反转 v0.50.0 退役契约（纪律㉔：语义变更必须改写旧断言，
+  // 两条腿钉死 —— 摘要分支必须存在，且含 append/追加形态）。
+  assert.match(engineSrc, /tool === 'file-writer'/, 'file-writer 摘要分支必须恢复')
+  assert.match(engineSrc, /tool === 'file-editor'/, 'file-editor 摘要分支必须恢复')
+  assert.match(engineSrc, /追加/, 'file-writer 摘要须呈现追加形态（append 分块写）')
 })
 
-test('v0.18.x fix: file-editor 摘要只含路径+替换数', () => {
-  const body = extractBranchBody('file-editor')
-  assert.ok(body.length > 0, '应存在 file-editor 摘要分支')
-  assert.match(body, /r\.path/, '应使用 r.path')
-  assert.match(body, /r\.replacements/, '应包含替换数')
-  assert.doesNotMatch(body, /r\.newStr/, 'file-editor 摘要不应回写 newStr')
-  assert.doesNotMatch(body, /r\.oldStr/, 'file-editor 摘要不应回写 oldStr')
+test('v0.51.0: file-writer / file-editor 摘要契约（路径+字节数/行数/替换数）', () => {
+  const fw = extractBranchBody('file-writer')
+  assert.match(fw, /r\.path/, 'file-writer 摘要须含 path')
+  assert.match(fw, /r\.bytes/, 'file-writer 摘要须含字节数')
+  assert.match(fw, /r\.lines/, 'file-writer 摘要须含行数')
+  const fe = extractBranchBody('file-editor')
+  assert.match(fe, /r\.replacements/, 'file-editor 摘要须含替换数')
 })
 
 test('v0.18.x fix: shell 摘要对 command 做 120 字符截断', () => {

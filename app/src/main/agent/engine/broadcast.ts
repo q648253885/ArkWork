@@ -46,7 +46,6 @@ import {
   buildGateBlockObservation,
   describeGateForLog,
   computeAllowedStage,
-  matchForbiddenWritePath,
   matchForbiddenShellCommand,
   type StageGate,
   appendL1,

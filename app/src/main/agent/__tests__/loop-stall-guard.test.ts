@@ -23,6 +23,8 @@ import { fileURLToPath } from 'node:url'
 import { MAX_STALLED_ROUNDS } from '../engine/stall.js'
 
 const loopSrc = readFileSync(fileURLToPath(new URL('../engine/loop.ts', import.meta.url)), 'utf-8')
+// v0.51.0（D255 / A4）：签名预算常量叶子模块（TC-STALLG-011 断言载体）
+const budgetSrc = readFileSync(fileURLToPath(new URL('../engine/budget-limits.ts', import.meta.url)), 'utf-8')
 const stallSrc = readFileSync(fileURLToPath(new URL('../engine/stall.ts', import.meta.url)), 'utf-8')
 const messagesSrc = readFileSync(
   fileURLToPath(new URL('../../i18n/messages.ts', import.meta.url)),
@@ -170,7 +172,10 @@ test('TC-STALLG-010 每轮零产出留 warn 日志（真实环境复盘靠它，
 
 test('TC-STALLG-011 四道既有保护全部保留（新守卫是正交维度，不是替代品）', () => {
   assert.match(loopSrc, /const\s+MAX_CONSECUTIVE_NO_TOOL\s*=\s*\d/, '① 无工具调用自愈不得删')
-  assert.match(loopSrc, /const\s+MAX_PER_SIGNATURE\s*=\s*\d/, '② 同签名预算不得删')
+  // v0.51.0（D255 / A4，纪律㉔）：同签名预算迁至叶子模块 budget-limits.ts（loop.js 整图不可测），
+  // 既有保护语义不变 —— 断言改为「loop 消费 + 常量仍在叶子模块」两腿
+  assert.match(loopSrc, /MAX_PER_SIGNATURE,\s*effectiveSignatureLimitOf\s*\}\s*from\s*'\.\/budget-limits\.js'/, '② 同签名预算消费不得删（迁叶子模块）')
+  assert.match(budgetSrc, /const\s+MAX_PER_SIGNATURE\s*=\s*\d/, '② 同签名预算常量不得删（budget-limits.ts）')
   assert.match(loopSrc, /consecutiveReadOnly\s*>=\s*3/, '③ 只读停滞提示不得删')
   assert.match(loopSrc, /maxIterations|maxIter\b/, '④ 迭代上限兜底不得删')
   // 零产出守卫必须与只读提示**并存**：提示负责「给机会」，守卫负责「给终局」

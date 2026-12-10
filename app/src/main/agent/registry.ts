@@ -32,6 +32,8 @@ import type { Task } from '@shared/types/task'
 import type { LlmTool } from '../llm/adapter.js'
 import type { ToolConfirmRequest } from '@shared/types/ipc'
 import { fileReader, type FileReaderArgs, type FileReaderResult } from './skills/file-reader.js'
+// v0.51.0（D255）：写入类工具恢复（反转 v0.50.0 D253 —— 写入收回内置通道，
+// shell 只留构建/运行；设计 docs/versions/v0.51.0/04-system-design.md §三 W4）
 import { fileWriter, type FileWriterArgs, type FileWriterResult } from './skills/file-writer.js'
 import { fileEditor, type FileEditorArgs, type FileEditorResult } from './skills/file-editor.js'
 import { globSearch, type GlobSearchArgs, type GlobSearchResult } from './skills/glob-search.js'
@@ -181,12 +183,14 @@ const READONLY_BUILTINS: Record<string, ToolRiskLevel> = {
 }
 
 const LIGHT_WRITE_BUILTINS: Record<string, ToolRiskLevel> = {
-  'file-writer': 'workspace-light-write',
-  'file-editor': 'workspace-light-write',
   'delegate-agent': 'workspace-light-write',
   'task_complete': 'workspace-readonly',
   'ask_user': 'workspace-readonly',
   'todo_update': 'workspace-readonly',
+  // v0.51.0（D255 / W4）：写入类工具恢复 —— 工作区内文件写入按轻写档确认
+  // （acceptEdits 模式放行，default 模式首写确认；受保护路径/plan 禁写在工具内兜底）
+  'file-writer': 'workspace-light-write',
+  'file-editor': 'workspace-light-write',
 }
 
 /** polish4 §C1.1：builtin skill 静态风险映射 */
@@ -214,6 +218,7 @@ export function assessToolRisk(skill: Skill, _args: Record<string, unknown>): To
  */
 const handlers: Record<string, BuiltinHandler> = {
   'file-reader': async (args, ctx) => fileReader(args as FileReaderArgs, ctx) as Promise<FileReaderResult>,
+  // v0.51.0（D255 / W4）：写入类 handler 恢复
   'file-writer': async (args, ctx) => fileWriter(args as FileWriterArgs, ctx) as Promise<FileWriterResult>,
   'file-editor': async (args, ctx) => fileEditor(args as FileEditorArgs, ctx) as Promise<FileEditorResult>,
   'glob-search': async (args, ctx) => globSearch(args as GlobSearchArgs, ctx) as Promise<GlobSearchResult>,
@@ -682,14 +687,6 @@ function summarizeResult(handler: string, result: unknown): string {
     const r = result as FileReaderResult
     return `${r.lines} lines · ${r.size} bytes · ${r.path}`
   }
-  if (handler === 'file-writer') {
-    const r = result as FileWriterResult
-    return `wrote ${r.bytes} bytes · ${r.lines} lines · ${r.path}`
-  }
-  if (handler === 'file-editor') {
-    const r = result as FileEditorResult
-    return `edited ${r.path} · ${r.replacements} replacements`
-  }
   if (handler === 'glob-search') {
     const r = result as GlobSearchResult
     return `${r.total} matches for "${r.pattern}"`
@@ -790,7 +787,7 @@ const sessionApprovedCommands = new Set<string>()
  */
 async function resolveEffectivePermissionMode(workspaceDir?: string): Promise<PermissionMode> {
   // v0.28.0：委托 session-mode 的共享解析器（session override > settings > 'default'），
-  // 与 shell.ts / file-writer / file-editor 保持同一取值链。
+  // 与 shell.ts 保持同一取值链。
   return resolveEffectiveMode(workspaceDir)
 }
 
@@ -838,24 +835,25 @@ export async function confirmBuiltinSkill(
     cmd = cmd.trim()
 
     // v0.15.x polish6：shell command 长度上限。超长命令（典型：>4KB heredoc）
-    // 会被 streaming 截断，污染显示且无法执行。一律拒绝，引导用专用写文件技能。
+    // 会被 streaming 截断，污染显示且无法执行。一律拒绝，引导分批执行
+    // （v0.50.0：写入统一走 shell，不再指向已退役的 file-writer / file-editor）。
     // v0.28.0：上限 4096→16384 字节（对齐 Claude Code Bash 的宽松尺度），
     // streaming 显示端已有截断保护，不再因长度误伤合法的长脚本调用。
     const MAX_SHELL_COMMAND_LENGTH = 16384
     if (cmd.length > MAX_SHELL_COMMAND_LENGTH) {
       logger.warn(
         'Tool',
-        `shell command too large (${cmd.length} bytes > ${MAX_SHELL_COMMAND_LENGTH}) — reject, suggest file-writer`,
+        `shell command too large (${cmd.length} bytes > ${MAX_SHELL_COMMAND_LENGTH}) — reject, suggest splitting`,
         ctx.taskId,
       )
       return {
         verdict: 'deny',
-        reason: `命令过长（${cmd.length} 字节），已拒绝。请改用 file-writer 或 file-editor 技能。`,
+        reason: `命令过长（${cmd.length} 字节），已拒绝。请分批执行或缩短命令。`,
         result: {
-          error: `shell: command 过长（${cmd.length} 字节 > ${MAX_SHELL_COMMAND_LENGTH} 字节）。请改用 file-writer 或 file-editor 技能。`,
+          error: `shell: command 过长（${cmd.length} 字节 > ${MAX_SHELL_COMMAND_LENGTH} 字节）。请分批执行或缩短命令。`,
           tooLarge: true,
           sizeBytes: cmd.length,
-          suggestion: 'file-writer / file-editor',
+          suggestion: 'split command / shorten command',
         },
       }
     }

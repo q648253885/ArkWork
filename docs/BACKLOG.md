@@ -359,4 +359,17 @@
 | # | 项 | 影响 | 去向 | 状态 |
 |---|---|---|---|---|
 | L-48-06 | **Windows 实机确认欠账（冒烟 S483-1/2/3 人工项）**：① 中文 Windows shell 命令输出不乱码（chcp 65001 生效，D234/F1）；② `dir` 白名单免确认 + `del` 走确认链（D237/D238/F4）；③ 工作区内反斜杠路径写文件不再报「path 不能为空」（D246/F8 三腿）。win32 行为在 mac 开发侧全部经平台参数注入 / 源码契约钉死（posix 分支逐字节零变更），运行时实效需真机回传；守卫恒假修复（D241/D244）与锁重试（D242/D243）同样需真机复验 | 三组修复的实效未经 Windows 真机验证（本机只有单测证据） | 用户 Windows 实机联测；按 `docs/versions/v0.48.3/testcases/01-smoke-suite.md` S483-1/2/3 执行 | open |
-| D245→v0.48.4 | **方案 B 立项**：file-writer / file-editor 越界目标（工作区外路径）改走 `ctx.confirm` 一次性确认 —— 用户显式授权即写、留审计记录。现状 = E_PATH_OUTSIDE_WORKSPACE 直接拦截无确认出路；审计定性：越界拦截本身按设计工作（v0.36.0 以来的安全边界），**非缺陷（评估登记，不占缺陷修复账）** | 用户明确指定的越界目标目前只能拒绝，缺一条显式授权出路 | **v0.48.4**（承接登记；实现时受保护路径硬墙 `.git`/`.env`/lockfile 不得随确认豁免） | open（立项） |
+| D245→v0.48.4 | **方案 B 立项**：file-writer / file-editor 越界目标（工作区外路径）改走 `ctx.confirm` 一次性确认 —— 用户显式授权即写、留审计记录。现状 = E_PATH_OUTSIDE_WORKSPACE 直接拦截无确认出路；审计定性：越界拦截本身按设计工作（v0.36.0 以来的安全边界），**非缺陷（评估登记，不占缺陷修复账）** | 用户明确指定的越界目标目前只能拒绝，缺一条显式授权出路 | **v0.48.4**（承接登记；实现时受保护路径硬墙 `.git`/`.env`/lockfile 不得随确认豁免） | **superseded（v0.50.0）**：file-writer / file-editor 已退役，越界写目标由 shell 权限分级承接（越界轻写 → high-risk confirm，extractArgPaths + isInsideWorkspace 兜底；TC-PS-006） |
+
+## 四·U、v0.50.0 遗留（L-50-01）
+
+| # | 项 | 影响 | 去向 | 状态 |
+|---|---|---|---|---|
+| L-50-01 | **Windows 真机复测（A11）**：① PowerShell 写入链实效 —— `Set-Content` / `Add-Content` / `New-Item` 在真机 pwsh / powershell.exe 双形态下写入工作区文件（含新子目录）无乱码无 ENOENT，`$LASTEXITCODE` 退出码正确回传；② PowerShell 分级实效 —— `Get-Content` 免确认、`Remove-Item` 走确认链、`Format-Volume` 拒绝；③ browser 新动作真机实效 —— wait text/url 条件、hover、text、network、download 在真实网页上回传正确。win32 行为在 mac 开发侧全部经源码契约 + 纯函数真值表钉死（posix 逐字节零变更），运行时实效需真机回传 | v0.50.0 三组能力的实效未经 Windows 真机验证（本机只有单测证据）；沿袭 L-48-06 同性质欠账 | 用户 Windows 实机联测；按 `docs/versions/v0.50.0/testcases/01-smoke-suite.md` §二执行 | open（写入链实效部分并入 L-51-01 —— v0.51.0 写入已回归内置通道，shell 写文件降为兜底） |
+
+## 四·V、v0.51.0 遗留（L-51-01 / L-51-02）
+
+| # | 项 | 影响 | 去向 | 状态 |
+|---|---|---|---|---|
+| L-51-01 | **Windows + qwen3.8 27b 端到端实机复测（纪律㊶：引擎↔模型接口边界必须真实模型跑过）**：① 写手册场景 —— file-writer 分块 append 写大 markdown、file-editor 判码编辑 GBK 文件、CRLF 文件 LF oldStr 命中；② shell 签名 20 次 —— 幂等安装/构建重试不再撞 5 次拦截；③ shell 写文件引导 —— `Set-Content` / `sed -i` / `tee` 被守卫拦截后按指引改用 file 工具能成功闭环。本机只有单测 + 源码契约证据 | v0.51.0 核心目标（qwen3.8 写文件闭环）未经真模型验证；沿袭 L-48-06/L-50-01 同性质欠账 | 用户 Windows 实机联测（同端点回归 L-49-01 场景） | open |
+| L-51-02 | **append 分块参数调优**：弱模型分块行为（块大小、漏块/重块、append 与 overwrite 误用率）需真机观察后决定是否引入引导强化（如 file-reader 尾部 offset 提示下一块起点） | 分块策略仅凭设计假设，无实机数据 | L-51-01 回传后评估 | open |

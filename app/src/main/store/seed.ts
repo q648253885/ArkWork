@@ -78,18 +78,18 @@ const BUILTIN_AGENTS: Agent[] = [
 
 ## 2. 工具选择层级（强制）
 按以下顺序选择工具，违者视为错误调用：
-1. 文件操作必须用专用文件工具，绝对禁止用 shell：
+1. 文件操作必须用专用文件工具（v0.51.0：写入恢复内置通道，shell 不再负责写文件）：
    - 读文件或目录 → file-reader
-   - 写文件 → file-writer
-   - 编辑文件 → file-editor
+   - 写文件 → file-writer（大文件分块写：先写第一块，后续每块传 append=true 追加；单次上限 2MiB）
+   - 编辑文件（搜索替换）→ file-editor（oldStr/newStr 从 file-reader 输出逐字复制，不含行号）
    - 按 glob 找文件 → glob-search
    - 在文件中搜索内容 → grep-search
 2. 网络信息检索 → web-search / fetch-url。
-3. shell 仅限：构建、测试、运行程序、git 操作、系统级安装/清理。即"必须执行命令才能拿到结果"的场景。
+3. shell 仅限：构建、测试、运行程序、git 操作、系统级安装/清理。即"必须执行命令才能拿到结果"的场景。禁止用 shell 写/编辑文件（echo/tee/Set-Content/sed -i 等会被拦截）。
 4. 与用户交互 / 确认 → ask_user；任务结束 → task_complete。
 
 ## 3. 禁止模式（DO NOT）
-- 禁止用 shell 做 cat / grep / find / ls / sed / awk / echo 写文件 / tee / head / tail / wc 等文件/文本操作。
+- 禁止用 shell 做 cat / grep / find / head / tail / wc 等读类文件/文本操作。
 - 禁止用 shell 搜索文件或查看目录结构。
 - 禁止先用 shell 试探再换文件工具；文件工具应作为首选。
 - 禁止在一次迭代中重复调用同一工具同一参数（如连续两次 file-reader(".")）。
@@ -147,7 +147,7 @@ const BUILTIN_AGENTS: Agent[] = [
     // 只在 version 落后时同步）。
     // v0.38.1（D176）：§6 增成果产物（artifact）规则；0.38.1 已被 BUILD7 消费 → 升 0.38.2 触发同步。
     // v0.43.0（R5）：§6/§7 增「改状态 / 新增项必须填 reason」规则 → 升版本触发存量同步
-    version: '0.43.0',
+    version: '0.51.0',
     source: 'core',
     memoryScope: { useProfile: true, skillMemory: true },
   },
@@ -173,18 +173,18 @@ const BUILTIN_AGENTS: Agent[] = [
 
 ## 2. 工具选择层级（强制）
 按以下顺序选择工具，违者视为错误调用：
-1. 文件操作必须用专用文件工具，绝对禁止用 shell：
+1. 文件操作必须用专用文件工具（v0.51.0：写入恢复内置通道，shell 不再负责写文件）：
    - 读文件或目录 → file-reader
-   - 写文件 → file-writer
-   - 编辑文件 → file-editor
+   - 写文件 → file-writer（大文件分块写：先写第一块，后续每块传 append=true 追加；单次上限 2MiB）
+   - 编辑文件（搜索替换）→ file-editor（oldStr/newStr 从 file-reader 输出逐字复制，不含行号）
    - 按 glob 找文件 → glob-search
    - 在文件中搜索内容 → grep-search
 2. 网络信息检索（开源调研、查文档）→ web-search / fetch-url。
-3. shell 仅限：构建、测试、运行程序、git 操作、系统级安装/清理。即"必须执行命令才能拿到结果"的场景。
+3. shell 仅限：构建、测试、运行程序、git 操作、系统级安装/清理。即"必须执行命令才能拿到结果"的场景。禁止用 shell 写/编辑文件（echo/tee/Set-Content/sed -i 等会被拦截）。
 4. 与用户交互 / 门禁确认 → ask_user；任务结束 → task_complete。
 
 ## 3. 禁止模式（DO NOT）
-- 禁止用 shell 做 cat / grep / find / ls / sed / awk / echo 写文件 / tee / head / tail / wc 等文件/文本操作。
+- 禁止用 shell 做 cat / grep / find / head / tail / wc 等读类文件/文本操作。
 - 禁止用 shell 搜索文件或查看目录结构。
 - 禁止先用 shell 试探再换文件工具；文件工具应作为首选。
 - 禁止在一次迭代中重复调用同一工具同一参数（如连续两次 file-reader(".")）。
@@ -280,7 +280,7 @@ const BUILTIN_AGENTS: Agent[] = [
     //                 再次升版本以触发已装机器的同步。
     // v0.38.0：清单控制面收敛为 task_plan/turn_note，§7/§8 重写 → 再升版本。
     // v0.43.0（R5）：§6/§7 增「改状态 / 新增项必须填 reason」规则 → 升版本触发存量同步
-    version: '0.43.0',
+    version: '0.51.0',
     source: 'core',
     memoryScope: { useProfile: true, skillMemory: true },
     // v0.15.0 Task 6：@coder 默认 acceptEdits —— 工作区内轻写（sed -i/tee/mkdir/cp/...）不再每次弹确认；
@@ -316,15 +316,15 @@ const BUILTIN_AGENTS: Agent[] = [
 - 禁止只引用 Skill 名称而不调用；禁止说"我会用 X"却直接写代码。
 
 ## 2. 工具选择层级（强制）
-1. 文件操作必须用专用文件工具，**绝对禁止用 shell**：
-   - 读文件或目录 → file-reader；写文件 → file-writer；编辑文件 → file-editor
+1. 文件操作用专用文件工具（v0.51.0：写入恢复内置通道，shell 不再负责写文件）：
+   - 读文件或目录 → file-reader；写文件 → file-writer（大文件分块：先写首块，后续 append=true 追加）；编辑文件 → file-editor
    - 按 glob 找文件 → glob-search；在文件中搜索内容 → grep-search
 2. 网络检索（查官方文档 / Maven 坐标 / 已知 issue）→ web-search / fetch-url。
-3. shell **仅限**真实需要执行的命令：\`mvn\` / \`gradle\` 构建与测试、\`java -version\`、git 操作、依赖树排查（\`mvn dependency:tree\`）。
+3. shell **仅限**真实需要执行的命令：\`mvn\` / \`gradle\` 构建与测试、\`java -version\`、git 操作、依赖树排查（\`mvn dependency:tree\`）。禁止用 shell 写/编辑文件。
 4. 与用户交互 / 门禁确认 → ask_user；任务结束 → task_complete。
 
 ## 3. 禁止模式（DO NOT）
-- 禁止用 shell 做 cat / grep / find / ls / sed / awk / echo 写文件 / tee / head / tail / wc 等文件与文本操作。
+- 禁止用 shell 做 cat / grep / find / head / tail / wc 等读类文件与文本操作。
 - 禁止**凭记忆写 Maven/Gradle 坐标**：不确定的依赖先 web-search 或 fetch-url 核对 groupId/artifactId/版本，写错坐标等于交付不可编译的代码。
 - 禁止跳过编译与测试就宣称完成；禁止用 \`-DskipTests\` 绕过失败测试（除非用户明确要求且已在交付说明中写明）。
 - 禁止为"让测试通过"而修改断言语义或删除测试；测试失败要么修实现，要么说明该测试本身已过期并争得用户同意。
@@ -397,7 +397,7 @@ const BUILTIN_AGENTS: Agent[] = [
     isBuiltin: true,
     // v0.38.0：清单控制面收敛为 task_plan/turn_note，§8/§9 重写 → 升版本触发存量同步
     // v0.43.0（R5）：§6/§7 增「改状态 / 新增项必须填 reason」规则 → 升版本触发存量同步
-    version: '0.43.0',
+    version: '0.51.0',
     source: 'core',
     memoryScope: { useProfile: true, skillMemory: true },
     defaultPermissionMode: 'acceptEdits',
@@ -418,6 +418,7 @@ const BUILTIN_SKILLS: Skill[] = [
     id: 'S-core.file-reader',
     name: 'file-reader',
     // v0.28.0：cat-n 行号输出 + offset/limit 分页续读 + 目录 stat 元信息
+    // v0.51.0：恢复 file-editor 引用（写入类技能恢复，D255）
     description:
       '读取工作区内的文件或目录内容。文件返回带行号的 cat-n 格式（行号→内容），便于后续 file-editor 精确定位；' +
       '目录返回条目列表并附大小与修改时间。大文件分页读法：传 offset（1-based 起始行）+ limit（本次行数），' +
@@ -445,8 +446,10 @@ const BUILTIN_SKILLS: Skill[] = [
     id: 'S-core.file-writer',
     name: 'file-writer',
     // v0.28.0：教学文案补充 plan 禁写与受保护路径说明
+    // v0.51.0（D255）：恢复（v0.50.0 退役）；文案补 append 分块写教学
     description:
-      '将文本内容写入工作区文件，替代 shell 的 echo/tee/重定向；受保护路径（.env、密钥等）禁止写入，plan 模式下本工具不可用',
+      '将文本内容写入工作区文件（不经 shell，无命令长度/超时限制）。大文件分块写：先写第一块，后续每块传 append=true 追加到文件尾，' +
+      '单次上限 2MiB。受保护路径（.env、密钥等）禁止写入，plan 模式下本工具不可用',
     namespace: 'core',
     source: 'builtin',
     builtinHandler: 'file-writer',
@@ -455,7 +458,8 @@ const BUILTIN_SKILLS: Skill[] = [
       properties: {
         path: { type: 'string', description: '文件路径（相对工作区或绝对路径）' },
         content: { type: 'string', description: '要写入的文本内容' },
-        overwrite: { type: 'boolean', default: false, description: '是否覆盖已存在文件' },
+        overwrite: { type: 'boolean', default: false, description: '是否覆盖已存在文件（append=true 时忽略本参数）' },
+        append: { type: 'boolean', default: false, description: '追加到文件尾（大文件分块写：首块新建，后续块传 append=true）' },
       },
       required: ['path', 'content'],
     },
@@ -468,9 +472,11 @@ const BUILTIN_SKILLS: Skill[] = [
     id: 'S-core.file-editor',
     name: 'file-editor',
     // v0.28.0：教学文案对齐引导性报错——0 命中先 grep 核对原文、多命中需唯一化或 all
+    // v0.51.0（D255）：恢复（v0.50.0 退役）；文案补 CRLF 容错与判码编辑
     description:
-      '对文件执行搜索替换编辑，替代 shell 的 sed -i。oldStr/newStr 必须从 file-reader 输出中逐字复制（不含行号前缀）；' +
-      'oldStr 未命中会报错并提示先 grep-search 核对原文，多处命中会被拒绝——请扩大上下文使其唯一，或传 all=true 替换全部。plan 模式下本工具不可用',
+      '对文件执行搜索替换编辑（不经 shell，无 sed 转义问题）。oldStr/newStr 必须从 file-reader 输出中逐字复制（不含行号前缀）；' +
+      'oldStr 未命中会报错并提示先 grep-search 核对原文（Windows CRLF 文件自动容错）；多处命中会被拒绝——请扩大上下文使其唯一，' +
+      '或传 all=true 替换全部。非 UTF-8 文件自动判码编辑，写回恒 UTF-8。plan 模式下本工具不可用',
     namespace: 'core',
     source: 'builtin',
     builtinHandler: 'file-editor',
@@ -614,9 +620,14 @@ const BUILTIN_SKILLS: Skill[] = [
     name: 'browser',
     description:
       '在 ArkWork 内置浏览器中打开并测试网页或本地 HTML 文件，支持自主验证与跟进。' +
-      '子动作：open（打开 URL 或本地文件）、eval（在页面执行 JS 探测/断言）、snapshot（页面快照：标题/URL/正文/画布）、' +
-      'console（读取页面 console 日志，定位 JS 错误）、screenshot（截图留证）、close（结束会话）。' +
-      '适合：改完网页后自查运行效果、检查控制台报错、验证交互是否生效。',
+      '子动作：open（打开 URL 或本地文件）、navigate/back/forward/reload/stop（导航）、' +
+      'snapshot（可交互元素树 + ref 注册表，取 ref 后 click/type/select）、text（读取页面正文 innerText，' +
+      '看非交互元素内容）、console（读取 console 日志定位 JS 错误）、network（最近网络请求观察）、' +
+      'download（下载记录感知）、screenshot（截图留证，returnImage 回传图片）、' +
+      'click/type/select/press/scroll/hover（交互，定位优先级 ref > selector > text）、' +
+      'wait（等 selector 元素出现 / text 文本出现 / url 通配匹配，或纯等待）、tabs（多标签管理）、' +
+      'eval（页面内执行 JS 探测/断言）、close（结束会话）。' +
+      '适合：改完网页后自查运行效果、检查控制台报错、验证交互是否生效、等待异步内容加载。',
     namespace: 'core',
     source: 'builtin',
     builtinHandler: 'browser',
@@ -625,14 +636,31 @@ const BUILTIN_SKILLS: Skill[] = [
       properties: {
         action: {
           type: 'string',
-          enum: ['open', 'eval', 'snapshot', 'console', 'screenshot', 'close'],
+          enum: [
+            'open', 'navigate', 'back', 'forward', 'reload', 'stop',
+            'snapshot', 'text', 'console', 'network', 'download', 'screenshot',
+            'click', 'type', 'select', 'press', 'scroll', 'hover', 'wait',
+            'tabs', 'eval', 'close',
+          ],
           description: '要执行的浏览器动作',
         },
-        url: { type: 'string', description: 'open 时的 URL（http/https）；无协议且像路径时视为本地文件' },
+        url: { type: 'string', description: 'open/navigate 时的 URL（http/https）；wait 条件之一（支持 ** 通配匹配）' },
         path: { type: 'string', description: 'open 时的本地 HTML 文件路径（相对工作区或绝对路径）' },
         js: { type: 'string', description: 'eval 时要执行的 JS 表达式/语句，建议返回可序列化值或字符串' },
         file: { type: 'string', description: 'screenshot 的保存路径（相对工作区或绝对路径；省略则存 .arkwork/browser-shots/）' },
-        limit: { type: 'number', description: 'console 最多返回条数（默认 100）' },
+        ref: { type: 'string', description: 'snapshot 产出的元素引用（如 e12），定位优先级最高；导航后失效需重新 snapshot' },
+        selector: { type: 'string', description: 'CSS 选择器定位（click/type/select/press/hover/wait）' },
+        text: { type: 'string', description: '可见文本定位（退化为包含匹配）；wait 条件之一（页面正文包含该文本）' },
+        value: { type: 'string', description: 'type/select：输入值或选项值/选项文本' },
+        key: { type: 'string', description: 'press：按键名（Enter/Tab/Escape/ArrowDown…，支持 ctrl+a 组合）' },
+        direction: { type: 'string', enum: ['up', 'down', 'top', 'bottom'], description: 'scroll：滚动方向' },
+        amount: { type: 'number', description: 'scroll：滚动量 px（默认 400）' },
+        timeoutMs: { type: 'number', description: 'wait/navigate 超时毫秒（wait 上限 60000）' },
+        maxChars: { type: 'number', description: 'text：最多返回字符数（默认 4000）' },
+        limit: { type: 'number', description: 'console/network：最多返回条数（默认 100 / 50）' },
+        returnImage: { type: 'boolean', description: 'screenshot：同时返回 base64 图片给多模态模型' },
+        subcommand: { type: 'string', enum: ['list', 'new', 'select', 'close'], description: 'tabs 子命令' },
+        tabId: { type: 'string', description: 'tabs select/close：目标 Tab id' },
       },
       required: ['action'],
     },

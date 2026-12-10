@@ -25,7 +25,7 @@ import { startWatching, stopWatching, watchStatus } from '../fs/watch.js'
 // fs:batch 的 M→R 广播走 window.broadcast（与 task:text-delta 同一推送面）
 import { broadcast as broadcastToWindows } from '../window.js'
 import { throwEncodedFsError } from '@shared/utils/fs-error'
-import type { FsErrorCode, TextProbe, WriteTextRequest } from '@shared/types/fs'
+import type { FsErrorCode, TextEncoding, TextProbe, WriteTextRequest } from '@shared/types/fs'
 
 export function registerFsHandlers(): void {
   ipcMain.handle('fs:list-files', async (_e, taskId?: string) => {

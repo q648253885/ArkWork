@@ -19,6 +19,14 @@
  *
  * v0.27.0 F12：删除 webview 旧轨（did-attach-webview / browser:load-done /
  * LEGACY_TAB_ID fallback）——浏览器收敛为 view-manager 单轨。
+ *
+ * v0.50.0（W7 / F6）：能力补齐（对照 agent-browser 清单，弱模型在
+ * 「等页面加载完」「看非交互元素内容」「下载文件」场景反复空转）：
+ *   - wait 支持 text / url 条件（轮询 executeJavaScript，200ms 间隔，上限 60s）
+ *   - hover：定位元素 → getBoundingClientRect 中心 → sendInputEvent mouseEnter/mouseMove
+ *   - text：document.body.innerText 截断返回（UNTRUSTED 包裹在 skill 层，与 snapshot 同款）
+ *   - network：session.webRequest 记录（method/url/status/resourceType/durationMs），环形缓冲 200
+ *   - download：session will-download 感知（filename/path/state/bytes），环形缓冲 50
  * ============================================================ */
 import type { WebContents } from 'electron'
 import { pathToFileURL } from 'node:url'
@@ -43,19 +51,43 @@ const CONSOLE_CAP = 200
 const OPEN_TIMEOUT_MS = 20_000
 const SETTLE_MS = 300
 const SNAPSHOT_ELEMENT_CAP = 200
+// v0.50.0（W7）：network 观察环形缓冲 200 条 / download 感知 50 条
+const NETWORK_CAP = 200
+const DOWNLOAD_CAP = 50
 const INTERACTIVE_SELECTOR =
   'a[href],button,input,textarea,select,[role=button],[role=link],[role=tab],[role=checkbox],[onclick],[contenteditable]'
 
 export type BrowserConsoleEntry = { level: string; message: string; line: number }
+/** v0.50.0（W7）：network 请求观察条目 */
+export type BrowserNetworkEntry = {
+  method: string
+  url: string
+  status: number
+  resourceType: string
+  durationMs: number | null
+  error?: string
+}
+/** v0.50.0（W7）：download 感知条目 */
+export type BrowserDownloadEntry = {
+  filename: string
+  path: string
+  state: 'started' | 'completed' | 'cancelled' | 'interrupted'
+  bytes: number
+  startedAt: number
+}
 
 interface BrowserSession {
   consoleLogs: BrowserConsoleEntry[]
   currentUrl: string
+  networkLogs: BrowserNetworkEntry[]
+  downloads: BrowserDownloadEntry[]
 }
 
 const session: BrowserSession = {
   consoleLogs: [],
   currentUrl: '',
+  networkLogs: [],
+  downloads: [],
 }
 
 /** tabId → (ref → selectorPath)。snapshot 重建，导航/reload 清空。 */
@@ -64,6 +96,73 @@ const refRegistry = new Map<string, Map<string, string>>()
 const agentOwnedTabs = new Set<string>()
 /** 已挂过 console/navigation 钩子的 webContents（每 wc 一次）。 */
 const hookedWebContents = new WeakSet<WebContents>()
+/** v0.50.0（W7）：已挂过 network/download 观察钩子的 electron session（每 session 一次）。 */
+const hookedSessions = new WeakSet<Electron.Session>()
+/** network durationMs 计时的进行中请求：requestId → 起始时间戳 */
+const pendingRequests = new Map<number, number>()
+
+function pushNetworkEntry(entry: BrowserNetworkEntry): void {
+  session.networkLogs.push(entry)
+  if (session.networkLogs.length > NETWORK_CAP) {
+    session.networkLogs.splice(0, session.networkLogs.length - NETWORK_CAP)
+  }
+}
+
+/**
+ * v0.50.0（W7）：每 electron session 一次性挂 network 观察与 download 感知钩子。
+ *  - webRequest.onBeforeRequest 记起始时间 → onCompleted/onErrorOccurred 算 durationMs
+ *  - will-download：agent 会话无 UI 存盘交互，默认记 started/completed/cancelled
+ *    （item.setSavePath 不设——让用户在弹窗里选；若用户取消 state=cancelled）
+ */
+function ensureSessionHooks(s: Electron.Session): void {
+  if (hookedSessions.has(s)) return
+  hookedSessions.add(s)
+  s.webRequest.onBeforeRequest((details, callback) => {
+    pendingRequests.set(details.id, Date.now())
+    callback({})
+  })
+  s.webRequest.onCompleted((details) => {
+    const startedAt = pendingRequests.get(details.id) ?? null
+    if (startedAt !== null) pendingRequests.delete(details.id)
+    pushNetworkEntry({
+      method: details.method,
+      url: details.url.slice(0, 500),
+      status: details.statusCode,
+      resourceType: details.resourceType,
+      durationMs: startedAt === null ? null : Date.now() - startedAt,
+    })
+  })
+  s.webRequest.onErrorOccurred((details) => {
+    const startedAt = pendingRequests.get(details.id) ?? null
+    if (startedAt !== null) pendingRequests.delete(details.id)
+    pushNetworkEntry({
+      method: details.method,
+      url: details.url.slice(0, 500),
+      status: 0,
+      resourceType: details.resourceType,
+      durationMs: startedAt === null ? null : Date.now() - startedAt,
+      error: details.error.slice(0, 200),
+    })
+  })
+  s.on('will-download', (_e, item) => {
+    const entry: BrowserDownloadEntry = {
+      filename: item.getFilename(),
+      path: item.getSavePath(),
+      state: 'started',
+      bytes: 0,
+      startedAt: Date.now(),
+    }
+    session.downloads.push(entry)
+    if (session.downloads.length > DOWNLOAD_CAP) {
+      session.downloads.splice(0, session.downloads.length - DOWNLOAD_CAP)
+    }
+    item.once('done', (_evt, state) => {
+      entry.state = state as BrowserDownloadEntry['state']
+      entry.path = item.getSavePath()
+      entry.bytes = item.getReceivedBytes()
+    })
+  })
+}
 
 function pushConsoleLog(level: unknown, message: unknown, line: unknown): void {
   session.consoleLogs.push({ level: String(level), message: String(message).slice(0, 1000), line: Number(line) })
@@ -78,6 +177,7 @@ function clearRefs(tabId: string): void {
 
 /** 每 wc 一次性挂 console 捕获 + 导航清 ref 注册表钩子。 */
 function ensureTabHooks(wc: WebContents, tabId: string): void {
+  ensureSessionHooks(wc.session)
   if (hookedWebContents.has(wc)) return
   hookedWebContents.add(wc)
   wc.on('console-message', (_e, level, message, line) => {
@@ -619,17 +719,49 @@ export async function browserScroll(
   return { y: Number(parsed.y ?? 0), max: Number(parsed.max ?? 0) }
 }
 
+/**
+ * 等待条件：selector（元素出现）/ text（页面 innerText 包含）/ url（URL `**` 通配匹配）。
+ * 任一条件提供则轮询 executeJavaScript（200ms 间隔，timeout 上限 60s）；
+ * 全部缺省则纯等待 timeoutMs 毫秒。
+ * v0.50.0（W7）：新增 text / url 条件 —— 弱模型「等页面加载完」不再靠盲等。
+ */
 export async function browserWait(opts: {
   selector?: string
+  text?: string
+  url?: string
   timeoutMs?: number
 }): Promise<{ waitedMs: number; timedOut: boolean }> {
   const { wc } = requireAgentControl()
   const timeout = Math.max(100, Math.min(Math.round(opts.timeoutMs ?? 5000), 60_000))
   const start = Date.now()
+  const probes: Array<{ kind: 'selector' | 'text' | 'url'; js: string; describe: string }> = []
   if (opts.selector) {
-    const probe = `!!document.querySelector(${JSON.stringify(opts.selector)})`
+    probes.push({ kind: 'selector', js: `!!document.querySelector(${JSON.stringify(opts.selector)})`, describe: opts.selector })
+  }
+  if (opts.text) {
+    // innerText 包含匹配（textContent 兜底 visibility:hidden 场景）
+    probes.push({
+      kind: 'text',
+      js:
+        `(function(){var t=${JSON.stringify(opts.text)};` +
+        `var b=document.body;var s=b?((b.innerText||'')+'\\n'+(b.textContent||'')):'';` +
+        `return s.indexOf(t)>=0})()`,
+      describe: opts.text,
+    })
+  }
+  if (opts.url) {
+    // `**` 通配转正则（转义其余正则元字符），锚定整串匹配
+    const re = `^${opts.url.split('**').map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`
+    probes.push({
+      kind: 'url',
+      js: `(function(){return new RegExp(${JSON.stringify(re)}).test(location.href)})()`,
+      describe: opts.url,
+    })
+  }
+  if (probes.length > 0) {
+    const combined = probes.map((p) => `(${p.js})`).join(' && ')
     while (Date.now() - start < timeout) {
-      const found = await wc.executeJavaScript(probe, true).catch(() => false)
+      const found = await wc.executeJavaScript(combined, true).catch(() => false)
       if (found === true) return { waitedMs: Date.now() - start, timedOut: false }
       await sleep(200)
     }
@@ -639,7 +771,7 @@ export async function browserWait(opts: {
   return { waitedMs: Date.now() - start, timedOut: false }
 }
 
-/* ---- eval / console / screenshot / tabs / close ---- */
+/* ---- eval / console / screenshot / hover / text / network / download / tabs / close ---- */
 
 /** 在页面内执行 JS，返回结果（字符串或序列化 JSON）。 */
 export async function browserEval(js: string): Promise<string> {
@@ -651,6 +783,53 @@ export async function browserEval(js: string): Promise<string> {
 /** 读取页面 console 输出（含 JS 错误；最近 CONSOLE_CAP 条）。 */
 export function browserConsoleLogs(limit = 100): BrowserConsoleEntry[] {
   return session.consoleLogs.slice(-limit)
+}
+
+/**
+ * v0.50.0（W7 / F6）：hover —— 定位元素（ref > selector > text），取中心坐标，
+ * sendInputEvent mouseEnter + mouseMove 触发 CSS :hover / mouseover（下拉菜单展开等）。
+ */
+export async function browserHover(args: LocateArgs): Promise<{ hovered: boolean; tag: string }> {
+  const { wc, tabId } = requireAgentControl()
+  const el = locateSnippet(args, tabId)
+  const script = `(() => {
+    const el = ${el};
+    if (!el) return JSON.stringify({ ok: false, error: 'element-not-found' });
+    el.scrollIntoView({ block: 'center', inline: 'nearest' });
+    const r = el.getBoundingClientRect();
+    return JSON.stringify({ ok: true, tag: el.tagName.toLowerCase(),
+      x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) });
+  })()`
+  const parsed = parseOutcome(await execJs(wc, script))
+  const x = Number(parsed.x ?? 0)
+  const y = Number(parsed.y ?? 0)
+  wc.sendInputEvent({ type: 'mouseEnter', x, y })
+  wc.sendInputEvent({ type: 'mouseMove', x, y })
+  await sleep(SETTLE_MS)
+  return { hovered: true, tag: String(parsed.tag ?? '') }
+}
+
+/**
+ * v0.50.0（W7 / F6）：text —— 读取页面正文 innerText（非交互元素内容，
+ * snapshot 只列可交互元素覆盖不到）。maxChars 默认 4000，UNTRUSTED 包裹在 skill 层。
+ */
+export async function browserText(
+  maxChars = 4000,
+): Promise<{ text: string; url: string; truncated: boolean }> {
+  const { wc } = mustTarget()
+  const raw = await execJs(wc, `document.body ? String(document.body.innerText || '') : ''`)
+  const cap = Math.max(200, Math.min(Math.round(maxChars), 50_000))
+  return { text: raw.slice(0, cap), url: wc.getURL(), truncated: raw.length > cap }
+}
+
+/** v0.50.0（W7 / F6）：network —— 最近请求观察（环形缓冲 NETWORK_CAP 条）。 */
+export function browserNetworkLogs(limit = 50): BrowserNetworkEntry[] {
+  return session.networkLogs.slice(-Math.max(1, Math.min(limit, NETWORK_CAP)))
+}
+
+/** v0.50.0（W7 / F6）：download —— 下载感知记录（环形缓冲 DOWNLOAD_CAP 条）。 */
+export function browserDownloadLogs(): BrowserDownloadEntry[] {
+  return session.downloads.slice()
 }
 
 /** 截图保存 PNG；file 省略时存 {workspace}/.arkwork/browser-shots/shot-<ts>.png；
@@ -737,11 +916,13 @@ export async function browserTabsAction(
   }
 }
 
-/** 结束当前浏览器会话：清空 console 缓冲、ref 注册表与 agent 接管记录。 */
+/** 结束当前浏览器会话：清空 console 缓冲、network/download 记录、ref 注册表与 agent 接管记录。 */
 export function browserClose(): { closed: boolean } {
   // v0.27.0 F12：failPending 已随 webview 旧轨删除（加载结算由 waitForLoad 本地 Promise 负责）
   session.consoleLogs = []
   session.currentUrl = ''
+  session.networkLogs = []
+  session.downloads = []
   refRegistry.clear()
   agentOwnedTabs.clear()
   return { closed: true }

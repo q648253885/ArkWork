@@ -454,3 +454,62 @@ test('TC-LN-040 retryableError / isContextOverflowError / LlmTimeoutError 单源
   assert.equal(isContextOverflowError(t), true) // 超时按窗口膨胀处理
   assert.equal(t.name, 'LlmTimeoutError')
 })
+
+/* ---------------- ②+ 宽松 JSON 重写档（v0.49.1 D251） ---------------- */
+
+test('TC-LN-047 ★ 字符串值内的裸换行 → 转义重写（D251 实机主场景：file-writer 写多行 markdown）', () => {
+  // 真机形态（qwen3.8 27b / Windows）：content 里直接打换行，JSON.parse 必败；
+  // 旧阶梯（剥双重编码/孤反斜杠/不可见字符/截断闭合）无一命中 → _raw → 工具报
+  // 「参数非法」→ 同参重试死循环。重写后应完整拿到 path + 多行 content。
+  const raw = '{"path":"docs/reference.md","content":"# data_base 能力参考\n\n版本：2.0.0\n\n## 目录\n- 一"}'
+  const [call] = normalizeToolCalls([{ id: 'a', name: 'file-writer', arguments: raw }])
+  assert.equal(call.malformed, false, '裸换行修复后可解析 → 不标 malformed')
+  assert.deepEqual(call.args, {
+    path: 'docs/reference.md',
+    content: '# data_base 能力参考\n\n版本：2.0.0\n\n## 目录\n- 一',
+  })
+  assert.equal(call.rawArguments, raw, 'rawArguments 保留原始原文（诊断可回放）')
+})
+
+test('TC-LN-048 ★ 字符串值内的裸引号 → 正文引号转义（D251）', () => {
+  // 正文里出现未转义的英文引号：只有其后（跳过空白）为 , } ] : 或行尾才算闭合，
+  // 否则按正文引号处理 —— 避免把「他说"你好"」拆成结构。
+  const raw = '{"path":"a.md","content":"他说"你好"，然后离开"}'
+  const [call] = normalizeToolCalls([{ id: 'b', name: 'file-writer', arguments: raw }])
+  assert.equal(call.malformed, false)
+  assert.deepEqual(call.args, { path: 'a.md', content: '他说"你好"，然后离开' })
+})
+
+test('TC-LN-049 ★ 缺逗号 + 尾逗号 → 补/剥（D251）', () => {
+  // 弱模型常见：成员之间漏逗号、末尾多逗号，两者都让 JSON.parse 整体失败。
+  const raw = '{"path":"a.md" "content":"x" "overwrite":true,}'
+  const [call] = normalizeToolCalls([{ id: 'c', name: 'file-writer', arguments: raw }])
+  assert.equal(call.malformed, false)
+  assert.deepEqual(call.args, { path: 'a.md', content: 'x', overwrite: true })
+})
+
+test('TC-LN-050 ★ 缺外层花括号 → 补 {} 后重写（D251）', () => {
+  // 形如 `"k": v,"k2": v2`（没有最外层大括号）；成员间还有裸换行。
+  const raw = '"path":"a.md",\n"content":"line1\nline2"'
+  const [call] = normalizeToolCalls([{ id: 'd', name: 'file-writer', arguments: raw }])
+  assert.equal(call.malformed, false)
+  assert.deepEqual(call.args, { path: 'a.md', content: 'line1\nline2' })
+})
+
+test('TC-LN-051 宽松档零干预：合法 JSON 逐字节不变；修不出的形态维持 _raw 降级（A4）', () => {
+  // 腿①：合法转义（\\n / \\"）—— 直解成功，本档根本不进，值语义不变
+  const legal = '{"path":"a.md","content":"a\\nb\\"c\\""}'
+  const [ok] = normalizeToolCalls([{ id: 'e', name: 'file-writer', arguments: legal }])
+  assert.equal(ok.malformed, false)
+  assert.deepEqual(ok.args, { path: 'a.md', content: 'a\nb"c"' })
+  assert.equal(ok.rawArguments, legal, '合法输入原文零改动')
+  // 腿②：截掉值本身（非换行/引号形态）→ 本档无可修之处 → 维持既有 _raw 口径
+  const broken = '{"path":'
+  const [bad] = normalizeToolCalls([{ id: 'f', name: 'file-writer', arguments: broken }])
+  assert.equal(bad.malformed, true)
+  assert.deepEqual(bad.args, { _raw: broken })
+  // 腿③：重写后仍不是合法对象（值只开了引号）→ 不误收
+  const half = '{"path":"a.md","content":"unterminated'
+  const [halfCall] = normalizeToolCalls([{ id: 'g', name: 'file-writer', arguments: half }])
+  assert.equal(halfCall.malformed, true, '未闭合字符串不得被宽松档误收（宁缺毋滥）')
+})

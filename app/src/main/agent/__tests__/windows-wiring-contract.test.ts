@@ -46,24 +46,40 @@ function sliceRaw(absPath: string, from: string, to: string, label: string): str
 }
 
 /* ============================================================
- * TC-WIN-024：F1 / W2 —— shell spawn 的 win32 分支 chcp 65001 前缀
+ * TC-WIN-024：F1 / W1 —— shell spawn 收敛到 shell-runner 单一事实源
+ * v0.50.0：win32 半支从 cmd /c + chcp 65001 升级为 pwsh / powershell.exe
+ * （PowerShell 包装契约见 shell-runner.ts），posix 半支逐字节不变。
  * ============================================================ */
 
-test('TC-WIN-024 shell spawn：win32 半支 cmd /c + chcp 65001 + windowsHide；posix 半支逐字节不变（A4）', () => {
-  const region = sliceRaw(
+test('TC-WIN-024 shell spawn：shell.ts 委派 shell-runner；win32 PowerShell 包装；posix 逐字节不变（A1/A2）', () => {
+  // ① shell.ts：spawn 必须走 resolveShellInvocation（平台选择单一事实源），不再有裸 cmd 分支
+  const shellRegion = sliceRaw(
     SHELL_SRC,
-    'const isWin = process.platform',
+    'const invocation = resolveShellInvocation',
     'child.stdout',
-    'spawn 三元分支',
+    'spawn 调用',
   )
-  // win32 半支：cmd /c + chcp 65001 前缀 + 窗口隐藏（D234 编码 / 后台静默）
-  assert.match(region, /spawn\('cmd', \['\/c', `chcp 65001 >nul & \$\{command\}`\]/, 'win32 半支必须是 cmd /c + chcp 65001 前缀')
-  assert.match(region, /windowsHide: true/, 'win32 spawn 必须隐藏控制台窗口')
-  // A4：posix 半支逐字节钉死 —— 不得因 win32 分支的引入而变化
-  assert.match(region, /: spawn\('sh', \['-c', command\], \{ cwd \}\)/, 'posix 半支保持 sh -c 原样')
-  // chcp 只允许出现在 win32 半支（全文恰一处，不污染 posix）
+  assert.match(shellRegion, /resolveShellInvocation\(process\.platform, command\)/, 'shell.ts 必须经 shell-runner 解析 spawn 程序')
+  assert.doesNotMatch(shellRegion, /spawn\('cmd'/, 'win32 不得再走 cmd /c')
+  assert.match(shellRegion, /windowsHide: process\.platform === 'win32'/, 'win32 spawn 必须隐藏控制台窗口')
   const full = readSrc(SHELL_SRC)
-  assert.equal((full.match(/chcp 65001/g) ?? []).length, 1, 'chcp 65001 全文件恰一处（posix 侧零污染）')
+  assert.doesNotMatch(full, /chcp 65001/, 'chcp 65001 hack 已被 PowerShell [Console]::OutputEncoding 取代')
+  assert.match(full, /from ['"]\.\/shell-runner\.js['"]/, 'shell.ts 必须导入 shell-runner')
+
+  // ② shell-runner.ts：包装契约钉死（UTF-8 编码前缀 + $LASTEXITCODE 退出码映射 + spawn 旗标）
+  const RUNNER_SRC = join(MAIN_ROOT, 'agent/skills/shell-runner.ts')
+  const runner = readSrc(RUNNER_SRC)
+  assert.match(runner, /ErrorActionPreference='Stop'/, '非终止错误必须升级终止')
+  assert.match(runner, /OutputEncoding=\[System\.Text\.Encoding\]::UTF8/, '输出编码必须 UTF-8')
+  assert.match(runner, /LASTEXITCODE -is \[int\]/, '原生命令退出码必须映射')
+  assert.match(runner, /-NoProfile/, '不得加载用户 profile')
+  assert.match(runner, /-NonInteractive/, '不得弹交互提示挂死管道')
+  assert.match(runner, /-ExecutionPolicy/, '必须 Bypass 执行策略')
+  // pwsh 探测失败回退 powershell（ENOENT 底线）
+  assert.match(runner, /pwsh/, '优先 pwsh 7+')
+  assert.match(runner, /powershell/, '回退 powershell.exe（5.1 系统自带）')
+  // A1/A8：posix 半支逐字节钉死 —— sh -c 原样，无任何包装
+  assert.match(runner, /\{ program: 'sh', args: \['-c', command\], shellKind: 'posix' \}/, 'posix 半支保持 sh -c 原样')
 })
 
 /* ============================================================

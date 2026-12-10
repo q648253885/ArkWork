@@ -142,17 +142,13 @@ test('只读直通：非 shell file-reader 不弹确认，approve', async () => 
   assert.equal(calls.length, 0)
 })
 
-test('v0.28.0 轻写放行：file-writer 在 default 模式直接 approve（workspaceLightWrite=allow）', async () => {
-  const { fn, calls } = makeConfirm({ allowed: true })
-  const outcome = await confirmBuiltinSkill(
-    makeSkill('file-writer'),
-    { path: '/work/a.ts', content: 'x' },
-    makeCtx(fn),
-    '/work',
-    'default',
-  )
-  assert.equal(outcome.verdict, 'approve')
-  assert.equal(calls.length, 0)
+test('v0.50.0：file-writer 退役 —— 写入走 shell，轻写放行契约由 shell cmdlet 分级承接', async () => {
+  // v0.50.0（W6）：file-writer 退役。等价契约：PowerShell 轻写 cmdlet（Set-Content）
+  // 在 default 模式下同样走 workspace-light-write → light-confirm（evaluatePermission）。
+  const { assessCommandRisk } = await import('../permissions.js')
+  const r = assessCommandRisk('Set-Content docs/a.md x', '/work')
+  assert.equal(r.level, 'workspace-light-write', 'Set-Content 在工作区内应为轻写')
+  assert.equal(r.policy, 'light-confirm')
 })
 
 test('轻写：shell mkdir 在 default 模式直接 approve（allow 策略）', async () => {

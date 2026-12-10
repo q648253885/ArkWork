@@ -12,17 +12,23 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { platformBrief } from '../platform-brief.js'
 
-test('TC-WIN-007 platformBrief(win32)：OS/shell/分隔符 + Unix 命令等价提示', () => {
+test('TC-WIN-007 platformBrief(win32)：OS/PowerShell/分隔符 + cmdlet 等价提示（v0.51.0 W10 改写）', () => {
   const text = platformBrief('win32')
   assert.ok(text, 'win32 必须产出简报')
   assert.ok(text!.includes('Windows'))
-  assert.ok(text!.includes('cmd'))
+  assert.ok(text!.includes('PowerShell'))
   assert.ok(text!.includes('\\'))
-  // 等价提示四件套（D236：模型照发 ls/cat/grep/which 的主要止血点）
-  assert.ok(text!.includes('`ls`→`dir`'))
-  assert.ok(text!.includes('`cat`→`type`'))
-  assert.ok(text!.includes('`grep`→`findstr`'))
-  assert.ok(text!.includes('`which`→`where`'))
+  // cmdlet 等价表（v0.50.0：shell 宿主收敛到 PowerShell，简报同步改形态；v0.51.0 精简）
+  assert.ok(text!.includes('`ls`→`Get-ChildItem`'))
+  assert.ok(text!.includes('`cp`→`Copy-Item`'))
+  assert.ok(text!.includes('`rm`→`Remove-Item`'))
+  assert.ok(text!.includes('`which`→`Get-Command`'))
+  // v0.51.0（D255 / W10）：写文件指引回归内置工具（反转 v0.50.0 Set-Content 推荐）
+  assert.ok(text!.includes('file-reader / file-writer / file-editor'), '写文件指引改 file 工具')
+  assert.ok(text!.includes('会被拦截'), '明示 shell 写文件会被守卫拦截')
+  // 否定腿：v0.50.0 Set-Content 写入推荐不得回流
+  assert.ok(!text!.includes('`echo >`'), 'Set-Content 写入推荐已移除')
+  assert.ok(!text!.includes('写文件，自带 UTF-8'), 'Set-Content 写文件注释已移除')
   // 路径形态指引（D246 配套：引导用 / 分隔减少非法转义）
   assert.ok(text!.includes('src/main/x.ts'))
 })

@@ -152,6 +152,178 @@ function closeTruncatedJson(s: string): string | null {
   return out
 }
 
+/** 最后一个非空白字符（宽松 JSON 重写：判断上一个值是否已结束） */
+function lastNonSpaceChar(s: string): string {
+  for (let i = s.length - 1; i >= 0; i--) {
+    if (!/\s/.test(s[i]!)) return s[i]!
+  }
+  return ''
+}
+
+/** 自 from 起跳过空白后的第一个字符（到尾部仍无 → ''） */
+function nextNonSpaceChar(s: string, from: number): string {
+  for (let i = from; i < s.length; i++) {
+    if (!/\s/.test(s[i]!)) return s[i]!
+  }
+  return ''
+}
+
+/**
+ * v0.49.1（D251）：**未转义控制字符 + 裸引号**的宽松 JSON 重写（字符串感知）。
+ *
+ * 真机形态（qwen3.8 27b / Windows / file-writer 写 markdown 手册）：
+ *   {"path":"docs/x.md","content":"# 标题
+ *   正文
+ *   ## 目录"}
+ * 模型在字符串值里直接打换行（JSON 规范禁止），parse 必败；既有阶梯（剥双重编码 /
+ * 孤反斜杠 / 不可见字符 / 截断闭合）无一命中 → args 降级 `_raw` → 工具报「参数非法」
+ * → 模型同参重试死循环（用户实机反复报障）。
+ *
+ * 修复只做**可从结构上判定**的动作：
+ *   ① 字符串内的裸换行/制表符/其他 C0 控制字符 → `\n` `\t` `\uXXXX`（语义即原文）；
+ *   ② 字符串内的裸 `"`：其后（跳过空白）是 `, } ] :` 或行尾才算闭合，否则视为正文
+ *      引号转义（治「正文里的英文引号未转义」）；紧跟下一个键（缺逗号）则补 `,`；
+ *   ③ 结构位缺逗号（上一个值是 `"…"` / `}` / `]` / 数字 / true|false|null）→ 补 `,`；
+ *   ④ 尾逗号剥除；
+ *   ⑤ 整段缺外层花括号（形如 `"k": v,…`）→ 补 `{}`。
+ *
+ * 返回 null = 本档没发现可修形态（不做无谓 parse）。产物仍须 JSON.parse + 对象形态
+ * 验证（调用方负责），验证失败回落 `_raw` —— **宁缺毋滥**。
+ */
+function rewriteLooseJson(s: string): string | null {
+  let out = ''
+  let inStr = false
+  let touched = false
+  let i = 0
+  while (i < s.length) {
+    const c = s[i]!
+    if (!inStr) {
+      if (c === '"') {
+        const prev = lastNonSpaceChar(out)
+        // 上一个值已结束却没有逗号：{"a":"x" "b":1} / {"a":1 "b":2} / {"a":{} "b":2}
+        if (prev && /["}\]0-9a-z]/.test(prev)) {
+          out += ','
+          touched = true
+        }
+        inStr = true
+        out += '"'
+        i += 1
+        continue
+      }
+      if (c === ',') {
+        // 尾逗号：后面直接是 } / ]
+        let j = i + 1
+        while (j < s.length && /\s/.test(s[j]!)) j += 1
+        if (j < s.length && (s[j] === '}' || s[j] === ']')) {
+          i += 1
+          touched = true
+          continue
+        }
+        out += c
+        i += 1
+        continue
+      }
+      out += c
+      i += 1
+      continue
+    }
+    // ---- 字符串内 ----
+    if (c === '\\') {
+      // 已有转义序列逐字节保留（含 \" \\ \n \uXXXX 等）
+      out += c
+      if (i + 1 < s.length) {
+        out += s[i + 1]!
+        i += 2
+      } else {
+        i += 1
+      }
+      continue
+    }
+    if (c === '"') {
+      const next = nextNonSpaceChar(s, i + 1)
+      if (next === '' || next === ',' || next === '}' || next === ']' || next === ':') {
+        inStr = false
+        out += '"'
+        i += 1
+        continue
+      }
+      if (next === '"') {
+        // 值结束后直接跟下一个键：补逗号
+        inStr = false
+        out += '",'
+        touched = true
+        i += 1
+        continue
+      }
+      // 正文里的裸引号 → 转义
+      out += '\\"'
+      touched = true
+      i += 1
+      continue
+    }
+    if (c === '\n' || c === '\r' || c === '\t' || c < ' ') {
+      out +=
+        c === '\n'
+          ? '\\n'
+          : c === '\r'
+            ? '\\r'
+            : c === '\t'
+              ? '\\t'
+              : `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`
+      touched = true
+      i += 1
+      continue
+    }
+    out += c
+    i += 1
+  }
+  return touched ? out : null
+}
+
+/** 整段缺外层花括号的形态：`"k": v,…`（首个非空白不是 { 或 [，且含引号与冒号） */
+function looksLikeBareMembers(s: string): boolean {
+  const first = s.trim()[0]
+  if (first === '{' || first === '[' || !first) return false
+  return s.includes(':') && s.includes('"')
+}
+
+/**
+ * v0.49.1（D251）：宽松 JSON 修复档入口 —— 修复阶梯的最后一档（`_raw` 降级之前）。
+ * 多个候选形态各试一次，任一产出合法对象即采用：
+ *   ① 原文；② 整段无 ASCII 双引号且含智能引号 → 智能引号转 ASCII（中文模型常见）；
+ *   ③ 在上一步基础上叠加孤反斜杠 doubling（裸换行 + Windows 路径同时出现的形态）；
+ * 每个候选再试「原样」与「补外层花括号」两种包装；rewrite 无改动时不重试。
+ * 长度上限 2MB（超限直接回落，避免对异常巨串做无谓扫描）。
+ */
+function repairLooseJsonText(input: string, allowTruncationRepair: boolean): Record<string, unknown> | undefined {
+  const base = stripInvisibleFormatChars(input).trim()
+  if (!base || base.length > 2_000_000) return undefined
+  const variants = [base]
+  if (!base.includes('"') && /[“”]/.test(base)) {
+    variants.push(base.replace(/[“”]/g, '"').replace(/[‘’]/g, "'"))
+  }
+  const withBackslash = variants.map((v) => doubleOrphanBackslashes(v))
+  for (const v of withBackslash) if (!variants.includes(v)) variants.push(v)
+  const seen = new Set<string>()
+  for (const v of variants) {
+    const candidates = looksLikeBareMembers(v) ? [v, `{${v}}`] : [v]
+    for (const cand of candidates) {
+      if (seen.has(cand)) continue
+      seen.add(cand)
+      const loose = rewriteLooseJson(cand)
+      if (loose === null) continue
+      let args = parseArgsLoose(loose)
+      if (args === undefined && allowTruncationRepair) {
+        // 裸换行 + 截断混合形态：重写后再闭合一次
+        const closed = closeTruncatedJson(loose)
+        if (closed !== null) args = parseArgsLoose(closed)
+      }
+      if (args !== undefined) return args
+    }
+  }
+  return undefined
+}
+
 /** 单次解析 + 剥码（parse 失败 / 非对象形态 → undefined；null 按 '{}' 语义 = 空参数） */
 function parseArgsLoose(s: string): Record<string, unknown> | undefined {
   try {
@@ -190,6 +362,9 @@ function doubleOrphanBackslashes(s: string): string {
  *   补齐未闭合引号/括号后重验）。**安全阀**：`finish_reason=length` 的响应上层
  *   关闭 ② —— 被长度截断的调用即使可补全也不执行（Pi agent loop 原则：半截参数
  *   比失败更危险）。
+ * - v0.49.1（D251）：③ 宽松重写档 —— 字符串内裸换行/制表符、正文裸引号、缺逗号、
+ *   尾逗号、缺外层花括号（长文本 file-writer content 的实机主形态）。仍严格要求
+ *   重写产物是合法 JSON 对象，否则回落 `_raw`。
  */
 export function normalizeToolCalls(
   calls: Array<{ id?: string | null; name?: string | null; arguments?: string | null }>,
@@ -211,9 +386,9 @@ export function normalizeToolCalls(
       }
     }
     try {
-      // v0.48.2（D228）+ v0.48.3（D246/F8a）：修复阶梯 = 直解（含剥码）→
-      // 孤反斜杠 doubling（Windows 单反斜杠路径形态）→ 剥不可见字符重试（D227）→
-      // 截断闭合补全（仅 allowTruncationRepair）。每步都必须产出对象形态才算成功。
+      // 修复阶梯 = 直解（含剥码）→ 孤反斜杠 doubling（Windows 单反斜杠路径形态）→
+      // 剥不可见字符重试（D227）→ 截断闭合补全（仅 allowTruncationRepair）→
+      // 宽松重写（D251：裸换行/裸引号/缺逗号/缺外层括号）。每步都必须产出对象形态才算成功。
       let args =
         parseArgsLoose(rawArguments) ??
         parseArgsLoose(doubleOrphanBackslashes(rawArguments)) ??
@@ -221,6 +396,11 @@ export function normalizeToolCalls(
       if (args === undefined && opts?.allowTruncationRepair === true) {
         const closed = closeTruncatedJson(stripInvisibleFormatChars(rawArguments))
         if (closed !== null) args = parseArgsLoose(closed)
+      }
+      // v0.49.1（D251）：最后一档宽松重写 —— 长文本参数（file-writer content 等）
+      // 的裸换行/裸引号/缺逗号/缺外层括号（见 rewriteLooseJson 注释）。
+      if (args === undefined) {
+        args = repairLooseJsonText(rawArguments, opts?.allowTruncationRepair === true)
       }
       if (args === undefined) {
         return { id, name, args: { _raw: rawArguments }, malformed: true, rawArguments }

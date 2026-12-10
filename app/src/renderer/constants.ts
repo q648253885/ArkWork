@@ -125,6 +125,8 @@ export const TOOL_DISPLAY: Record<string, ToolDisplay> = {
     get verb() { return i18next.t('const.tool.fileReader') },
     argSummary: (a) => basename(String(a.path ?? '')),
   },
+  // v0.50.0：file-writer / file-editor 已退役（写入统一走 shell）。
+  // 条目保留只为渲染旧会话的 session.jsonl 重放（与 todo_update 历史名同款），新会话不会产生这两个工具名。
   'file-writer': {
     icon: 'File',
     get verb() { return i18next.t('const.tool.fileWriter') },

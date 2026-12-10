@@ -347,8 +347,9 @@ test('v0.19.0: seed.ts 使用 syncBuiltinAgentsToLatest 统一同步内置 Agent
   assert.match(src, /## 1\. 技能优先/, '@default.systemPrompt 应含技能优先段')
   assert.match(src, /## 2\. 工具选择层级/, '@default.systemPrompt 应含工具选择层级段')
   assert.match(src, /## 3\. 禁止模式/, '@default.systemPrompt 应含禁止模式段')
-  assert.match(src, /file-writer/, '@default.defaultSkillIds 应包含 file-writer')
-  assert.match(src, /file-editor/, '@default.defaultSkillIds 应包含 file-editor')
+  // v0.51.0（D255）：file-writer / file-editor 恢复（反转 v0.50.0 退役，写入回归内置通道）
+  assert.match(src, /'S-core\.file-writer'/, 'file-writer 已恢复，defaultSkillIds 必须含它')
+  assert.match(src, /'S-core\.file-editor'/, 'file-editor 已恢复，defaultSkillIds 必须含它')
   assert.match(src, /glob-search/, '@default.defaultSkillIds 应包含 glob-search')
   assert.match(src, /grep-search/, '@default.defaultSkillIds 应包含 grep-search')
   assert.match(src, /S-core\.browser/, '@default.defaultSkillIds 应包含 browser（v0.24.1 agent 自主浏览器）')
@@ -612,8 +613,8 @@ test('v0.38.1（D172）: seed §6 收窄「不建清单」边界 —— 分析/�
   assert.ok(hits.length >= 2, `@default 与 @coder 都要带该纪律（实测 ${hits.length} 处）`)
   assert.match(src, /纯问候 \/ 闲聊 \/ 对已答复内容的简短确认/, '「不调用」边界必须收窄到纯问候/闲聊/简短确认')
   // 版本钉子：改提示词必须升 version 触发 syncBuiltinAgentsToLatest 同步存量 Agent
-  // v0.43.0（R1–R5，纪律㉔ 改写）：本版未改 §6 提示词，version 仍随版本号整体上移
-  // → 0.43.0（本钉子随每次 seed 提示词/技能清单变更同步上移）
-  const versions = src.match(/version: '0\.43\.0'/g) ?? []
-  assert.ok(versions.length >= 3, `内置 Agent version 必须升至 0.43.0（实测 ${versions.length} 处）`)
+  // v0.51.0（D255 写入类恢复 + shell 职责收缩）：version 随版本号整体上移
+  // → 0.51.0（本钉子随每次 seed 提示词/技能清单变更同步上移）
+  const versions = src.match(/version: '0\.51\.0'/g) ?? []
+  assert.ok(versions.length >= 3, `内置 Agent version 必须升至 0.51.0（实测 ${versions.length} 处）`)
 })

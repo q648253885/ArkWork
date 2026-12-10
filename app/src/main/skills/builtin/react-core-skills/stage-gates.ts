@@ -287,6 +287,9 @@ function isDocsArtifact(p: string): boolean {
  * 检查 file-writer / file-editor 的目标路径在当前阶段是否允许写入。
  *  - 保留路径（tasks.json / .arkwork / .git）任何阶段都禁止；
  *  - 脚手架路径仅在进入编码阶段（allowedStage >= 5）后允许。
+ * v0.51.0（D255 / W6）：恢复（v0.50.0 随写入类工具退役删除）—— 写入类工具
+ * 重新回归内置通道，阶段越级写守卫按目标路径检查；matchForbiddenShellCommand
+ * 保留作为 shell 兜底（shell 仍可能写文件）。
  */
 export function matchForbiddenWritePath(
   path: string,
@@ -319,6 +322,8 @@ export function matchForbiddenWritePath(
  * 检查 shell 命令在当前阶段是否允许执行。
  *  - 保留路径任何阶段禁止；
  *  - 脚手架初始化命令 / 脚手架路径仅在进入编码阶段后允许。
+ * v0.51.0（D255）：matchForbiddenWritePath 已恢复（写入类工具回归内置通道）；
+ * 本函数保留作为 shell 兜底（shell 仍可写文件，命令 token 覆盖含 PowerShell cmdlet）。
  */
 export function matchForbiddenShellCommand(
   command: string,

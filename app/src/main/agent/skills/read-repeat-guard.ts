@@ -10,7 +10,7 @@
  *  - 第 3 次：  warn  放行执行，但观察文本前置警告（真正送达模型）
  *  - 第 4 次起：block 不再执行，直接返回「缓存内容头 + 行动指令」，
  *              强制 Agent 停止重读、开始写代码/验证
- *  - file-editor / file-writer 写入成功后调用 invalidateReadsOf(path)
+ *  - shell 写入成功后调用 invalidateReadsOf(path)
  *    清除该路径记录，保证「编辑后合法重读」不受影响
  */
 import type { SkillContext } from '../registry.js'
@@ -137,7 +137,7 @@ export function checkRepeatRead(
         : '上次结果已在你的上下文里。',
       '',
       '你现在必须行动，禁止继续读取/搜索相同目标：',
-      '  1) 基于已有信息直接编辑目标文件（file-editor / file-writer）；',
+      '  1) 基于已有信息直接编辑目标文件（shell 写入；Windows 自动使用 PowerShell）；',
       '  2) 或运行验证命令（shell）确认现状；',
       '  3) 若信息确实不足，换一个【不同的】文件或【不同的】关键词，不要重复本次调用。',
     ].join('\n'),

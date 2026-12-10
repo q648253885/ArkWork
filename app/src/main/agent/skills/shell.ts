@@ -26,6 +26,7 @@ import { loadPermissionSettings } from '../settings-loader.js'
 import { getSessionMode, type PermissionMode } from '../session-mode.js'
 import { classifyShellRisk, repeatTracker, isOutsideWorkspace } from '../shell-risk.js'
 import { logShellAudit } from '../shell-audit.js'
+import { resolveShellInvocation } from './shell-runner.js'
 import type { SkillContext } from '../registry.js'
 
 export interface ShellArgs {
@@ -120,9 +121,12 @@ export async function shell(
     throw new Error('shell: command 不能为空')
   }
 
-  // 0. v0.16.6+ 文件操作重定向守卫：禁止用 shell 做 cat/grep/sed/awk 等。
-  //    这些命令的目的是读/搜索文件，应改用 file-reader / grep-search / glob-search。
-  //    重复读同一文件已被 file-reader 重复检测拦截，这里只做"工具替换提示"。
+  // 0. v0.16.6+ 文件操作重定向守卫：禁止用 shell 做 cat/grep/find 等读类操作，
+  //    以及 sed -i / tee / Set-Content 等写类操作（v0.50.0 曾随写入类工具退役放开，
+  //    v0.51.0（D255）写入回归内置通道后恢复写类拦截）。
+  //    这些命令的目的是读/写/搜文件，应改用 file-reader / file-writer / file-editor /
+  //    grep-search / glob-search。重复读同一文件已被 file-reader 重复检测拦截，
+  //    这里只做"工具替换提示"。
   const fileOpGuard = detectShellFileOp(command)
   if (fileOpGuard) {
     throw new Error(
@@ -232,17 +236,19 @@ export async function shell(
 
   const result = await new Promise<ShellResult>((resolveFn) => {
     const startedAt = Date.now()
-    // 用 sh -c 在 Unix / cmd /c 在 Windows 执行（保持 shell 语义）
-    // v0.48.3（D234 / F1）：win32 分支前缀 `chcp 65001 >nul &` —— 中文 Windows 控制台
-    // 默认 GBK（cp936），按 UTF-8 解码必乱码；65001 = UTF-8 代码页。与现行
-    // `['/c', command]` 同一参数形态（Node 对含空格 args 的引号化行为不变），
-    // chcp 失败（组策略限制）也只是回退现状，不劣化。posix 分支逐字节不变。
+    // v0.50.0（F1/F2）：跨平台 shell 选择收敛到 shell-runner.ts 单一事实源。
+    //  - posix：sh -c，逐字节不变（D234 后契约）
+    //  - win32：pwsh（探测可用时）/ powershell.exe（回退底线），-NoProfile -NonInteractive
+    //    -ExecutionPolicy Bypass 包装 + UTF-8 输出编码 + $LASTEXITCODE 退出码映射。
+    //    取代 v0.48.3 的 `cmd /c chcp 65001 &` hack（PowerShell [Console]::OutputEncoding
+    //    直接设流编码，无代码页副作用）。
     // v0.48.3（D235 / F2）：kill 统一收敛到 killTree（win32 走 taskkill /T /F 树杀，
-    // 杜绝 cmd 被杀而孙进程残留持锁；posix 保留 SIGTERM → 1s SIGKILL）。
-    const isWin = process.platform === 'win32'
-    const child = isWin
-      ? spawn('cmd', ['/c', `chcp 65001 >nul & ${command}`], { cwd, windowsHide: true })
-      : spawn('sh', ['-c', command], { cwd })
+    // 对 powershell 进程树同样适用；posix 保留 SIGTERM → 1s SIGKILL）。
+    const invocation = resolveShellInvocation(process.platform, command)
+    const child = spawn(invocation.program, invocation.args, {
+      cwd,
+      windowsHide: process.platform === 'win32',
+    })
 
     let stdout = ''
     let stderr = ''
@@ -445,6 +451,8 @@ function detectShellFileOp(
       return null
     case 'sed':
     case 'awk':
+      // v0.51.0（D255 / W11）：恢复（v0.50.0 随写入类工具退役移除）——写入回归内置
+      // 通道后，sed -i / awk 落盘改行重新引导走 file 工具（无 sed 转义/平台差异问题）。
       // sed -i / awk '{print}' 都是文件操作；awk 处理 stdin 流式数据允许
       if (/\s+-i(\s|$)|(\s|^)[A-Za-z_][\w./-]+\s*$/.test(firstSegment)) {
         return {
@@ -455,6 +463,23 @@ function detectShellFileOp(
       }
       return null
     default:
+      // v0.51.0（D255 / W11）：PowerShell 写文件 cmdlet 引导（win32 宿主 shell 为
+      // PowerShell；首 token 小写归一后匹配）。`>` 输出重定向不拦（命令输出落盘是合法场景）。
+      if (base === 'set-content' || base === 'out-file' || base === 'add-content' || base === 'tee-object') {
+        return {
+          op: `${base} 写文件`,
+          alternative: 'file-writer({ path, content }) 或 file-editor 定点编辑（不经 shell，无转义/长度/超时问题）',
+          example: 'file-writer({ path: "src/x.ts", content: "..." })；大文件分块：后续块传 append=true',
+        }
+      }
+      // tee 在管道尾写文件（echo x | tee f）与首 token 两种形态
+      if (/(?:^|\|)\s*tee(?:-object)?\s/i.test(stripped)) {
+        return {
+          op: 'tee 写文件',
+          alternative: 'file-writer({ path, content })（追加传 append=true）',
+          example: 'file-writer({ path: "log.txt", content: "...", append: true })',
+        }
+      }
       return null
   }
 }

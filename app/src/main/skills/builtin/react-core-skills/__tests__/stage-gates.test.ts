@@ -18,7 +18,6 @@ import {
   isCoreSkillsEnabled,
   STAGE_GATES,
   computeAllowedStage,
-  matchForbiddenWritePath,
   matchForbiddenShellCommand,
 } from '../stage-gates.js'
 import { readFileSync, mkdtempSync, writeFileSync, mkdirSync, rmSync } from 'node:fs'
@@ -115,8 +114,8 @@ test('engine.ts: 在 act 循环后插入 stage-gates 分支', () => {
   assert.match(engineSrc, /stageGateHit[\s\S]*?type:\s*'task_progress'/)
   assert.match(engineSrc, /stageGateHit[\s\S]*?type:\s*'ask_user'/)
   assert.match(engineSrc, /stageGateHit[\s\S]*?status:\s*'paused'[\s\S]*?return/)
-  // 必须有匹配 file-writer 产出路径的逻辑
-  assert.match(engineSrc, /a\.tool\s*===\s*'file-writer'[\s\S]{0,300}matchStageGate/)
+  // 必须有产物路径匹配逻辑（v0.50.0：写入类工具退役，改判 shell —— 从命令 token 提取候选路径）
+  assert.match(engineSrc, /a\.tool\s*===\s*'shell'[\s\S]{0,600}matchStageGate/)
 })
 
 test('stage-gates.ts: 5 个阶段按 stageIndex 升序排列', () => {
@@ -130,38 +129,10 @@ test('stage-gates.ts: 5 个阶段按 stageIndex 升序排列', () => {
 
 /* ============================================================
  * v0.17.x — 阶段感知写入守卫单测
+ * v0.50.0：matchForbiddenWritePath（file-writer / file-editor 目标路径检查）
+ * 随写入类工具退役删除 —— 写入统一走 shell，由 matchForbiddenShellCommand
+ * 按命令 token 覆盖（保留路径 / 脚手架路径两条腿全部下沉到 shell 守卫）。
  * ============================================================ */
-
-test('matchForbiddenWritePath: 文档阶段禁止写脚手架/源码', () => {
-  // 调研阶段（allowedStage=0）写 package.json / src 入口 / index.html 应被拦
-  assert.equal(matchForbiddenWritePath('package.json', 0).blocked, true)
-  assert.equal(matchForbiddenWritePath('src/index.tsx', 0).blocked, true)
-  assert.equal(matchForbiddenWritePath('index.html', 0).blocked, true)
-  assert.equal(matchForbiddenWritePath('vite.config.ts', 0).blocked, true)
-  assert.equal(matchForbiddenWritePath('src/App.test.tsx', 3).blocked, true)
-})
-
-test('matchForbiddenWritePath: 进入编码阶段后放行脚手架', () => {
-  assert.equal(matchForbiddenWritePath('package.json', 5).blocked, false)
-  assert.equal(matchForbiddenWritePath('src/index.tsx', 5).blocked, false)
-  assert.equal(matchForbiddenWritePath('index.html', 5).blocked, false)
-})
-
-test('matchForbiddenWritePath: 保留路径任何阶段都禁止', () => {
-  for (const stage of [0, 3, 5]) {
-    assert.equal(matchForbiddenWritePath('tasks.json', stage).blocked, true)
-    assert.equal(matchForbiddenWritePath('.arkwork/memory/l1.jsonl', stage).blocked, true)
-    assert.equal(matchForbiddenWritePath('.git/config', stage).blocked, true)
-  }
-})
-
-test('matchForbiddenWritePath: docs/ 产物区（含原型 index.html）放行', () => {
-  // 阶段二·五必须产出 docs/v1.0/prototype/index.html，不能被脚手架规则误伤
-  assert.equal(matchForbiddenWritePath('docs/v1.0/prototype/index.html', 3).blocked, false)
-  assert.equal(matchForbiddenWritePath('docs/v1.0/prototype/index.html', 4).blocked, false)
-  assert.equal(matchForbiddenWritePath('docs/v1.0/00-opensource-research.md', 0).blocked, false)
-  assert.equal(matchForbiddenWritePath('docs/v1.0/03-system-design.md', 4).blocked, false)
-})
 
 test('matchForbiddenShellCommand: 文档阶段禁止脚手架初始化命令', () => {
   assert.equal(matchForbiddenShellCommand('npm create vite@latest .', 0).blocked, true)

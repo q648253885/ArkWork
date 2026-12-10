@@ -45,7 +45,6 @@ import {
   buildGateBlockObservation,
   describeGateForLog,
   computeAllowedStage,
-  matchForbiddenWritePath,
   matchForbiddenShellCommand,
   type StageGate,
   appendL1,
@@ -180,6 +179,8 @@ import { prepareRun } from './run-setup.js'
 import { runReasonPhase, EMPTY_RESPONSE_ATTEMPTS } from './reason-phase.js'
 import { finishViaTaskComplete, pauseViaAskUser, resolveCompleteSummary } from './turn-end.js'
 import { handleAbort, continueTurnIfInjected } from './abort.js'
+// v0.51.0（D255 / A4）：签名层预算常量与 per-tool 判定（叶子模块，真值表用例直引）
+import { MAX_PER_SIGNATURE, effectiveSignatureLimitOf } from './budget-limits.js'
 
 /* ============================================================
  * ArkWork — ReAct Engine
@@ -211,11 +212,10 @@ const MAX_ITERATIONS = 200
 // v0.16.3：预算拆为两层：
 // 1. 调用签名层（MD5(toolName + args)）：防止同参数反复执行
 // 2. 工具类别层：防止整体工具过度使用；达限中断并 ask_user 询问是否继续
-// v0.16.6：上调写入类预算（file-writer/file-editor/shell），签名层已能防"同参数反复执行"。
+// v0.51.0（D255 / A4）：签名层常量与 per-tool 判定迁至叶子模块 budget-limits.ts
+//（测试无法直引 loop.js 整图；shell 20 / 其余 5，语义见该文件头）。
 // v0.19.x：类别上限统一提高到 200；达限视为"任务执行时间过长"信号而非直接跳过。
-// v0.28.0：签名层 3→5（分页读/多轮 grep 场景合法重复增多）；默认类 200→400、只读类 200→600
-// （大型项目多文件探索与长 ReAct 链路需要更大余量）。
-const MAX_PER_SIGNATURE = 5
+// v0.28.0：签名层 3→5；默认类 200→400、只读类 200→600。
 const MAX_PER_TOOL_DEFAULT = 400
 const MAX_PER_TOOL_READONLY = 600
 /**
@@ -1074,7 +1074,7 @@ export async function runReActLoop(
                 )
                 pendingSystemHint = labelEngineHint(
                   `已从你上一轮的答复正文里解析出任务清单（${parsedPlan.draft.length} 项，${committed.summary || '已登记'}）并登记生效，` +
-                    `后续清单更新请直接调用 task_plan 工具。现在请从第一个未完成项开始，调用工具实际执行（file-writer / shell 等）。`,
+                    `后续清单更新请直接调用 task_plan 工具。现在请从第一个未完成项开始，调用工具实际执行（shell 等）。`,
                 )
                 // D179：代为落库后**仍然**计入「无工具轮次」。此前 continue 跳过了
                 // consecutiveNoToolFinal 的递增，等于给这条路径开了无限通行证。
@@ -1399,7 +1399,9 @@ export async function runReActLoop(
         const categoryPrev = toolCategoryBudget.get(a.tool) ?? 0
 
         // 两层预算：调用签名（防同参数反复执行）+ 工具类别（防整体过度使用）
-        const signatureExhausted = signaturePrev >= maxPerSignature
+        // v0.51.0（D255 / A4）：签名层 per-tool 判定唯一出口（shell 20 / 其余 5）
+        const effectiveSignatureLimit = effectiveSignatureLimitOf(a.tool, maxPerSignature)
+        const signatureExhausted = signaturePrev >= effectiveSignatureLimit
         const categoryExhausted = categoryPrev >= categoryLimit
         // v0.19.x：同参数重复调用被拦截 → 计入重点关注统计（供达限询问时向用户披露）
         if (signatureExhausted) signatureBlockedTotal += 1
@@ -1587,7 +1589,7 @@ export async function runReActLoop(
       // 根文件已随 system 段加载（workspace 根天然被 collectNestedInstructions 排除）。
       {
         const touched = actions
-          .filter((a) => (a.tool === 'file-reader' || a.tool === 'file-writer' || a.tool === 'file-editor'))
+          .filter((a) => a.tool === 'file-reader')
           .map((a) => a.args?.path)
           .filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
           .map((p) => (isAbsolute(p) ? p : joinPath(getWorkspaceDir(), p)))
@@ -1708,14 +1710,36 @@ export async function runReActLoop(
         lastObservationSummary = observationSummary
 
         // v0.16.x：react-core-skills 阶段门禁识别 —
-        // file-writer 写出阶段产物文档（00-opensource-research.md / 01-prd.md /
+        // 写出阶段产物文档（00-opensource-research.md / 01-prd.md /
         // 02-interaction.md / prototype/*.html / 03-system-design.md）后，
         // 推 task_progress 推进 ProgressPanel 阶段 + 推 task_milestone +
         // 标记本轮必须 ask_user 暂停（取最高阶段，避免一次写多文件匹配到低阶段）
-        if (r.ok && a.tool === 'file-writer') {
-          const filePath = (r.result as { path?: string } | undefined)?.path
-          if (filePath) {
-            const gate = matchStageGate(filePath)
+        // v0.51.0（D255 / W8）：写入类工具恢复 —— 产物路径直取 args.path；
+        // shell 命令 token 提取分支保留为兜底（shell 仍可能写文档）。
+        if (r.ok && (a.tool === 'file-writer' || a.tool === 'file-editor')) {
+          const candidate = String((a.args as { path?: unknown } | undefined)?.path ?? '')
+          const gate = matchStageGate(candidate)
+          if (gate) {
+            const { isCoreSkillsEnabled } = await import(
+              '../../skills/builtin/react-core-skills/stage-gates.js'
+            )
+            if (isCoreSkillsEnabled(task, agent)) {
+              if (!stageGateHit || gate.stageIndex > stageGateHit.stageIndex) {
+                stageGateHit = gate
+              }
+            }
+          }
+        }
+        if (r.ok && a.tool === 'shell') {
+          const cmd = String((a.args as { command?: unknown } | undefined)?.command ?? '')
+          // 注：引号用字符串 replace 剥离而非塞进正则字符类 —— 裸引号会打乱
+          // source-guard 注释剥离器的引号状态跟踪（TC-WIRE-008 源码守卫依赖它）。
+          const unquoted = cmd.split('"').join(' ').split("'").join(' ').split('`').join(' ')
+          const candidates = unquoted
+            .split(/[^\w./\\-]+/)
+            .filter((t) => /\.(md|html?)$/i.test(t))
+          for (const candidate of candidates) {
+            const gate = matchStageGate(candidate)
             if (gate) {
               const { isCoreSkillsEnabled } = await import(
                 '../../skills/builtin/react-core-skills/stage-gates.js'

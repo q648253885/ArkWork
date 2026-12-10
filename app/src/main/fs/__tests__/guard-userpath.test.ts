@@ -152,10 +152,11 @@ test('TC-PATH-004 写通道：相对路径可写（以工作区根解析），�
 
 /* ---------- TC-PATH-005 ---------- */
 
-test('TC-PATH-005 LLM 工具面边界**未放宽**（源码契约：四个技能仍走 isInsideWorkspace）', async () => {
+test('TC-PATH-005 LLM 工具面边界**未放宽**（源码契约：只读技能仍走 isInsideWorkspace）', async () => {
+  // v0.50.0：file-writer / file-editor 退役（写入统一走 shell，越界由 permissions
+  // 的 extractArgPaths + isInsideWorkspace 与受保护路径硬墙承接）。
+  // 只读技能的边界契约保持不变。
   const skills = [
-    'main/agent/skills/file-editor.ts',
-    'main/agent/skills/file-writer.ts',
     'main/agent/skills/grep-search.ts',
     'main/agent/skills/glob-search.ts',
   ]

@@ -164,7 +164,10 @@ test('TC-PTC-016 契约提示含格式样例与白名单工具名（模型侧唯
   assert.match(hint, /"tool"/)
   assert.match(hint, /"arguments"/)
   assert.match(hint, /task_plan/)
+  // v0.51.0（D255）：写入类工具恢复，写工具白名单回到 shell / file-writer / file-editor
+  assert.match(hint, /shell/)
   assert.match(hint, /file-writer/)
+  assert.match(hint, /file-editor/)
   assert.match(hint, /无法使用原生工具调用/)
 })
 

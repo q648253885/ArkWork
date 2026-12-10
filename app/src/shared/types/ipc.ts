@@ -1253,7 +1253,8 @@ export interface BrowserTabMeta {
   agentDriven: boolean
 }
 
-/* ---- v0.26.0 P1：agent 浏览器交互原语（BrowserArgs action 全集，重设计文档 §3.1） ---- */
+/* ---- v0.26.0 P1：agent 浏览器交互原语（BrowserArgs action 全集，重设计文档 §3.1） ----
+ * v0.50.0（W7）：新增 hover / text / network 三个 action（wait 另支持 text/url 条件） */
 export type BrowserAction =
   | 'open'
   | 'navigate'
@@ -1270,6 +1271,10 @@ export type BrowserAction =
   | 'scroll'
   | 'select'
   | 'wait'
+  | 'hover'
+  | 'text'
+  | 'network'
+  | 'download'
   | 'tabs'
   | 'eval'
   | 'close'
@@ -1281,9 +1286,9 @@ export interface BrowserArgs {
   ref?: string
   /** CSS 选择器定位 */
   selector?: string
-  /** 可见文本定位（精确匹配优先，退化为包含匹配） */
+  /** 可见文本定位（精确匹配优先，退化为包含匹配）；wait 条件：页面 innerText 包含 */
   text?: string
-  /** open/navigate/tabs new：URL 或本地路径（相对工作区） */
+  /** open/navigate/tabs new：URL 或本地路径（相对工作区）；wait 条件：** 通配 URL 匹配 */
   url?: string
   path?: string
   /** type/select：输入值或选项值/选项文本 */
@@ -1308,6 +1313,8 @@ export interface BrowserArgs {
   js?: string
   /** console：最多返回条数 */
   limit?: number
+  /** text：最多返回字符数（默认 4000） */
+  maxChars?: number
 }
 
 /* ---- 暴露给 Renderer 的 ark API 完整签名 ---- */

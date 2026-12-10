@@ -48,8 +48,8 @@ import {
   buildGateBlockObservation,
   describeGateForLog,
   computeAllowedStage,
-  matchForbiddenWritePath,
   matchForbiddenShellCommand,
+  matchForbiddenWritePath,
   type StageGate,
   appendL1,
   listEnabledL1,
@@ -160,6 +160,7 @@ export function extractTouchedFiles(tool: string, args: Record<string, unknown> 
     else if (Array.isArray(v)) for (const x of v) if (typeof x === 'string' && x.trim()) out.push(x.trim())
   }
   switch (tool) {
+    // v0.51.0（D255 / W7）：写入类工具恢复 —— 目标路径重新参与触碰文件提取
     case 'file-writer':
     case 'file-editor':
     case 'file-reader':
@@ -315,16 +316,6 @@ export function buildObservationSummary(
     const preview = safeSlice(str(r.content), 4000)
     return withHint(`[file-reader] ${r.path} (${r.lines} lines, ${r.size} bytes)\n\n${preview}${r.truncated ? '\n\n… (truncated, 继续读用 startLine/maxLines=0)' : ''}`)
   }
-  // v0.18.x fix：写文件 / 编辑文件只回传摘要（路径 + 字节/行数/替换数），
-  // 不回写文件内容，避免把整段代码透传进 thought stream / 工具卡，导致显示过长。
-  if (tool === 'file-writer') {
-    const r = result as { path: string; bytes: number; lines: number; created: boolean }
-    return `[file-writer] ${r.path} (${r.bytes} bytes, ${r.lines} lines${r.created ? ', 新建' : ', 覆盖'})`
-  }
-  if (tool === 'file-editor') {
-    const r = result as { path: string; replacements: number }
-    return `[file-editor] ${r.path} (${r.replacements} replacements)`
-  }
   if (tool === 'web-search') {
     const r = result as { results: Array<{ title: string; url: string; snippet: string }>; total: number; query: string }
     const results = r.results ?? []
@@ -347,6 +338,15 @@ export function buildObservationSummary(
     const cmd = safeSlice(str(r.command), 120)
     const header = `[shell] \`${cmd}\` exit=${r.exitCode} · ${r.durationMs}ms${r.timedOut ? ' · timed out' : ''}`
     return `${header}\n\nstdout:\n${out}${str(r.stdout).length > 800 ? '\n… (truncated)' : ''}${err ? `\n\nstderr:\n${err}${str(r.stderr).length > 400 ? '\n… (truncated)' : ''}` : ''}`
+  }
+  // v0.51.0（D255 / W7）：写入类工具摘要分支恢复（v0.50.0 退役时删除）
+  if (tool === 'file-writer') {
+    const r = result as { path: string; bytes: number; lines: number; created: boolean; appended?: boolean }
+    return `[file-writer] ${r.path} (${r.bytes} bytes, ${r.lines} lines${r.appended ? ', 追加' : r.created ? ', 新建' : ', 覆盖'})`
+  }
+  if (tool === 'file-editor') {
+    const r = result as { path: string; replacements: number; crlfNormalized?: boolean }
+    return `[file-editor] ${r.path} (${r.replacements} replacements${r.crlfNormalized ? ', crlf-normalized' : ''})`
   }
   if (tool === 'delegate-agent') {
     // v0.36.0 F4.1：targets 数组化 —— 每个委派目标逐行呈现
@@ -546,6 +546,8 @@ export async function executeAct(
       const allowedStage = ctx.allowedStage ?? 0
       const actArgs = (action.args ?? {}) as Record<string, unknown>
       let guard: { blocked: boolean; reason: string } = { blocked: false, reason: '' }
+      // v0.51.0（D255 / W7）：写入类工具恢复 —— 阶段越级写守卫恢复按目标路径检查
+      // （matchForbiddenWritePath）；shell 分支保留为兜底（shell 仍可能写文件）。
       if (action.tool === 'file-writer' || action.tool === 'file-editor') {
         guard = matchForbiddenWritePath(String(actArgs.path ?? ''), allowedStage)
       } else if (action.tool === 'shell') {
@@ -938,9 +940,9 @@ export async function executeAct(
       // v0.48.3（D246 / F8b）：_raw-only args 通用自诊断 —— D225 只修了 task_plan，
       // 其余工具在适配器降级 args={_raw} 时所有参数静默丢失，工具报出与事实不符的
       // 「path 不能为空」（真机 Windows：file-writer 反复死循环）。现在推广 D225 模式：
-      // 明确告知「arguments 不是合法 JSON、参数未送达」+ 回显原文 + 给出 Windows 路径
-      // 转义写法，模型一轮自愈。修复阶梯（F8a）能修的不走这里；走到这里的是
-      // 截断+转义混合等修复不出的形态 —— 诚实回喂比静默丢参好。
+      // 明确告知「arguments 不是合法 JSON、参数未送达」+ 回显原文 + 给出两类常见成因
+      // （长文本裸换行 / Windows 路径反斜杠），模型一轮自愈。修复阶梯（F8a/F8d）能修的
+      // 不走这里；走到这里的是修复档也修不出的形态 —— 诚实回喂比静默丢参好。
       const fwArgsRec = (action.args ?? {}) as Record<string, unknown>
       if (
         typeof fwArgsRec._raw === 'string' &&
@@ -949,9 +951,10 @@ export async function executeAct(
         throw new Error(
           `参数非法：工具 ${action.tool} 的 arguments 不是合法 JSON，引擎没有收到任何字段` +
           `（原始文本：${clipRawArgs(fwArgsRec._raw)}）。` +
-          `常见原因：Windows 反斜杠路径未转义（"src\\main\\x.ts" 里的 \\m 是非法转义，` +
+          `常见原因：① 字符串值里有未转义的换行或引号（多行正文/代码必须先转义为 \\n、\\"）；` +
+          `② Windows 反斜杠路径未转义（"src\\main\\x.ts" 里的 \\m 是非法转义，` +
           `应写 "src\\\\main\\\\x.ts" 或改用 / 分隔 "src/main/x.ts"）。` +
-          `请修正参数格式后原样重发本次调用。`,
+          `请修正参数格式后原样重发本次调用；内容很长时请分批执行或缩短命令。`,
         )
       }
 
@@ -1006,7 +1009,7 @@ export async function executeAct(
   // v0.17.6：引擎独立决策——基于 act 结果推进清单状态，**不依赖 LLM 自调 todo_update**。
   // 决策规则（详见 decidePlanAdvance）：
   //   1. act 失败 → running 项自动 failed
-  //   2. act 成功 + 产成性工具（file-writer / file-editor / shell / spec / ...）→ running 项自动 done 并推进下一项
+  //   2. act 成功 + 产成性工具（shell / spec / ...；v0.50.0：写入类 file-writer/file-editor 已退役）→ running 项自动 done 并推进下一项
   //   3. act 成功 + 只读工具（file-reader / web-search / ...）→ 保持 running，让 LLM 决定
   // v0.18.0 F1：决策落定后通过 broadcastPlanItemStatus 推单条 patch（不调整对象广播）。
   // 写入顺序：先落盘（updateTask）→ 再广播 patch，保证内存/磁盘/三视图一致。

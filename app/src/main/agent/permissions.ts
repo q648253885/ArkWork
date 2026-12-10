@@ -66,6 +66,13 @@ export const REJECT_PATTERNS: RegExp[] = [
   // v0.48.3（D238）：Windows 灾难级命令 —— format 格式化卷 / diskpart 磁盘分区管理
   /\bformat\s+[a-z]:/i,
   /\bdiskpart\b/,
+  // v0.50.0（W3 / F3）：PowerShell 灾难级命令 —— 卷格式化 / 磁盘清空 / 磁盘初始化，
+  // 与 format/diskpart 同级同权（黑名单两端对称）
+  /\bformat-volume\b/i,
+  /\bclear-disk\b/i,
+  /\binitialize-disk\b/i,
+  // Remove-Item -Recurse -Force 打盘符根（递归强删 C:\ 等）—— 灾难级，拒绝
+  /remove-item\s+.*-recurse[^;&|\n]*[a-z]:\\\s*$/i,
 ]
 
 /** 工作区内只读主命令（不写磁盘、不发网络；cd 在 spawn 的子 shell 中无持久副作用） */
@@ -78,6 +85,13 @@ const WORKSPACE_READONLY_COMMANDS = new Set([
   // v0.48.3（D237）：Windows 只读命令补齐 —— 此前 `dir`/`type` 不在白名单，
   // 兜底第 7 步判 high-risk，Windows 上每条无害 dir 都要用户确认，自动化断流
   'dir', 'type', 'findstr', 'fc', 'attrib', 'where',
+  // v0.50.0（W3 / F3）：PowerShell 只读 cmdlet 白名单（baseCommand 小写归一后匹配，
+  // Get-Content / get-content 统一为 get-content 命中）
+  'get-content', 'get-childitem', 'get-item', 'get-itemproperty', 'test-path',
+  'select-string', 'get-date', 'get-location', 'get-process', 'get-service',
+  'get-command', 'get-member', 'get-help', 'measure-command',
+  'write-output', 'write-host', 'foreach-object', 'where-object',
+  'sort-object', 'compare-object', 'get-filehash',
 ])
 
 /** git 只读子命令（在工作区内归 workspace-readonly） */
@@ -115,6 +129,8 @@ const EXTERNAL_READONLY_COMMANDS = new Set([
   'node',
   // v0.48.3（D237）：Windows 系统信息只读查询
   'systeminfo', 'tasklist', 'ver',
+  // v0.50.0（W3 / F3）：PowerShell 系统/宿主信息只读查询
+  'get-computerinfo', 'get-host',
 ])
 
 /** 工作区内轻度写（低风险，首次确认后本会话记住） */
@@ -138,6 +154,13 @@ const WORKSPACE_LIGHT_WRITE_PATTERNS: RegExp[] = [
   // v0.48.3（D238）：Windows 轻写命令补齐 —— copy/move/ren/md/xcopy/robocopy
   // 与 cp/mv/mkdir 同级（工作区内轻写）；越界目标由路径分析兜底为 high-risk
   /\bcopy\b/, /\bmove\b/, /\bren\b/, /\bmd\b/, /\bxcopy\b/, /\brobocopy\b/,
+  // v0.50.0（W3 / F3）：PowerShell 轻写 cmdlet —— Set-Content/Add-Content/New-Item/
+  // Copy-Item/Move-Item/Out-File/Set-Location 与 mkdir/cp/mv 同级；
+  // 越界目标由 extractArgPaths + isInsideWorkspace 兜底为 high-risk。
+  // mkdir 为 posix 已有条目；New-Item 写目录/文件同级覆盖。
+  // i 标志：cmdlet 大小写不敏感（Set-Content / set-content 同判）。
+  /\bset-content\b/i, /\badd-content\b/i, /\bnew-item\b/i, /\bcopy-item\b/i,
+  /\bmove-item\b/i, /\bout-file\b/i, /\bout-string\b/i, /\bset-location\b/i,
 ]
 
 /**
@@ -158,6 +181,10 @@ const WRITE_SIGNAL_PATTERNS: RegExp[] = [
   /\bgit\s+(add|commit|stash|mv|switch\s+-c)\b/,
   // v0.48.3（D238）：Windows 轻写同族信号
   /\bcopy\b/, /\bmove\b/, /\bren\b/, /\bmd\b/, /\bxcopy\b/, /\brobocopy\b/,
+  // v0.50.0（W3 / F3）：PowerShell 轻写同族信号（与 WORKSPACE_LIGHT_WRITE_PATTERNS 同步，
+  // `Get-Content a && Set-Content b` 等链式写需升级判定；i 标志同上）
+  /\bset-content\b/i, /\badd-content\b/i, /\bnew-item\b/i, /\bcopy-item\b/i,
+  /\bmove-item\b/i, /\bout-file\b/i, /\bset-location\b/i,
 ]
 
 /** 高风险：删除/系统写/网络写/包安装（重定向 > 由 extractRedirectTarget 单独分析，不在此列） */
@@ -189,6 +216,15 @@ const HIGH_RISK_PATTERNS: RegExp[] = [
   // v0.48.3（D238）：Windows 删除命令与 rm 同级同路径（不加码到 reject——保持两端对称）；
   // reg 改注册表 = 系统级写，同列 high-risk
   /\bdel\b/, /\berase\b/, /\brd\b/, /\breg\b/,
+  // v0.50.0（W3 / F3）：PowerShell 高风险 cmdlet —— 删除/改属性/进程/动态执行/网络写，
+  // 与 rm/kill/curl -o 同级同路径（不加码到 reject，Remove-Item 灾难形态由 REJECT 黑名单拦截）。
+  // i 标志：cmdlet 大小写不敏感。
+  /\bremove-item\b/i, /\bri\b/, /\bclear-content\b/i, /\bset-itemproperty\b/i,
+  /\bremove-itemproperty\b/i, /\bstart-process\b/i, /\bstop-process\b/i,
+  /\binvoke-expression\b/i, /\biex\b/,
+  // Invoke-WebRequest / Invoke-RestMethod 带输出落盘（-OutFile/-o）= 网络写下载；纯 GET 浏览不在此列
+  /\binvoke-(webrequest|restmethod)\b[^|;&\n]*\s(-outfile|-o)\b/i,
+  /\biwr\b[^|;&\n]*\s(-outfile|-o)\b/i,
 ]
 
 /**
@@ -360,6 +396,10 @@ export function assessCommandRisk(
     }
   }
   const base = baseCommand(effective)
+  // v0.50.0（W3 / F3）：匹配键小写归一 —— PowerShell cmdlet 大小写不敏感
+  // （Get-Content / get-content / GET-CONTENT 同一命令），posix 命令名惯例全小写，
+  // 归一不影响 posix 分级；显示用 base 保持原形态。
+  const baseKey = base.toLowerCase()
   // 链中是否出现写操作信号（只读主命令 + `&& mkdir` 等需要升级判定）
   const hasWriteSignal = () =>
     WRITE_SIGNAL_PATTERNS.some((re) => re.test(effective)) ||
@@ -410,7 +450,7 @@ export function assessCommandRisk(
       base,
     }
   }
-  if (WORKSPACE_READONLY_COMMANDS.has(base) && !hasWriteSignal()) {
+  if (WORKSPACE_READONLY_COMMANDS.has(baseKey) && !hasWriteSignal()) {
     return {
       level: 'workspace-readonly',
       policy: 'allow',
@@ -427,7 +467,7 @@ export function assessCommandRisk(
     /\bsed\s+(-i|--in-place)\b/.test(effective) ||
     /\bperl\s+(-i(?:\.[\w.]+)?|--in-place)\b/.test(effective)
   if (
-    TEXT_PROCESSING_READONLY_BASES.has(base) &&
+    TEXT_PROCESSING_READONLY_BASES.has(baseKey) &&
     !hasWriteSignal() &&
     !hasTextInPlaceWrite
   ) {
@@ -472,7 +512,7 @@ export function assessCommandRisk(
   }
 
   // 6. 主命令在工作区外只读白名单（网络探测 / 系统信息查询）
-  if (EXTERNAL_READONLY_COMMANDS.has(base) && !hasWriteSignal()) {
+  if (EXTERNAL_READONLY_COMMANDS.has(baseKey) && !hasWriteSignal()) {
     return {
       level: 'external-readonly',
       policy: 'allow',

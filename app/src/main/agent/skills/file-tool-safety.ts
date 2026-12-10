@@ -4,6 +4,8 @@
  * ============================================================ */
 import { dirname, isAbsolute, resolve, relative } from 'node:path'
 import { mkdir } from 'node:fs/promises'
+// v0.51.0（D255）：写入类技能恢复，ensureParentDir 随之恢复（实现用 path.dirname
+// —— D249 教训：手工切片只认 `/`，win32 反斜杠绝对路径 parent 恒空 → 父目录从不创建）
 // v0.48.3（F5）：归一化单一事实源在 permissions.ts（不复制实现——纪律⑦；
 // permissions.ts 顶层仅常量表定义，静态导入无副作用，不拖 electron 模块图）
 import { normalizeForProtectedMatch } from '../permissions.js'
@@ -49,6 +51,27 @@ export function isInsideWorkspace(rel: string): boolean {
 }
 
 /**
+ * 取父目录（v0.49.0 D249 口径：必须用 path.dirname，禁止手工切片；
+ * `.`（posix 裸文件名）与根（parent === abs）返回 '' 空串守卫——行为与旧实现一致）。
+ * 独立导出供 file-writer 复用与真值表用例直引。
+ */
+export function parentDirOf(abs: string): string {
+  const parent = dirname(abs)
+  // `.`（posix 裸文件名）与根（parent === abs）都不产父目录，行为与旧实现一致
+  return parent === abs || parent === '.' ? '' : parent
+}
+
+/**
+ * v0.51.0（D255）：恢复父目录创建（v0.50.0 随写入类技能退役移除）。
+ * dirname 跨平台正确处理 `/` 与 `\`；mkdir recursive 语义幂等。
+ */
+export async function ensureParentDir(abs: string): Promise<void> {
+  const parent = parentDirOf(abs)
+  if (!parent) return
+  await mkdir(parent, { recursive: true })
+}
+
+/**
  * 检查是否命中受保护路径。
  * v0.48.3（D241 / F5）：匹配前先过 normalizeForProtectedMatch —— PROTECTED_PATHS
  * 正则按 posix `/` 分隔建模，Windows 反斜杠绝对路径原样匹配恒 false（守卫恒假）。
@@ -63,28 +86,6 @@ export async function getWorkspaceDirFromCtx(ctx: FileToolContext): Promise<stri
   if (ctx.workspaceDir) return ctx.workspaceDir
   const { getWorkspaceDir } = await import('../../store/db.js')
   return getWorkspaceDir()
-}
-
-/**
- * 父目录解析（纯函数，真值表用例载体）。
- * v0.49.0（D249）：此前手工切片只识别 `/`（`abs.includes('/') ? abs.slice(...) : ''`），
- * Windows 上 `path.resolve()` 产出反斜杠绝对路径（如 `C:\ws\src\out.txt`）时 parent
- * 恒为空串 → 父目录从不创建 → file-writer 写入新子目录必报 ENOENT。
- * 属 v0.48.3 五根因族（G3 写入链）漏网。改用 `path.dirname`（平台自适应：
- * posix 与旧逻辑等价；win32 正确切 `\`）；`parent === abs` 为根/裸名守卫。
- */
-export function parentDirOf(abs: string): string {
-  const parent = dirname(abs)
-  // `.`（posix 裸文件名）与根（parent === abs）都不产父目录，行为与旧实现一致
-  return parent === abs || parent === '.' ? '' : parent
-}
-
-/** 确保父目录存在 */
-export async function ensureParentDir(abs: string): Promise<void> {
-  const parent = parentDirOf(abs)
-  if (parent) {
-    await mkdir(parent, { recursive: true })
-  }
 }
 
 /** 日志：生产环境用主 logger，测试环境退化到 console */

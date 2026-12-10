@@ -35,8 +35,10 @@ import { CONTROL_TOOLS, PLAN_TOOLS, READONLY_TOOLS, normalizeToolName } from './
  * （它们不在 `work-class` 的三张表里：那三张表答"是不是只读/控制/清单"，
  *   不含写工具；此处只服务于伪调用检测，故单独列出并保持极小。）
  * v0.41.0（D208）导出：正文工具降级通道的**可执行白名单**需要同一批写工具名。
+ * v0.51.0（D255 / W9）：file-writer / file-editor 恢复（v0.50.0 退役时移除）——
+ * 写入回归内置通道后重新成为高频写工具，伪调用检测与正文降级白名单同步恢复。
  */
-export const EXTRA_PSEUDO_TOOLS = ['file-writer', 'shell', 'file-editor', 'delegate-agent'] as const
+export const EXTRA_PSEUDO_TOOLS = ['shell', 'file-writer', 'file-editor', 'delegate-agent'] as const
 
 /**
  * 伪调用检测的已知工具名全集（唯一事实源）
